@@ -186,7 +186,7 @@ from cozy_tui import App, Style
 from cozy_tui._width import text_width
 from cozy_tui.events import Key, MouseClick, MouseMove
 from cozy_tui.motion import lerp_color
-from cozy_tui.widgets import Button, Label
+from cozy_tui.widgets import Button, Dropdown, Label, ListItem
 
 from examples.aquarium.termquarium.bubbles import BubbleField, _Bubble, rise_bubble
 from examples.aquarium.termquarium.console import (
@@ -195,7 +195,7 @@ from examples.aquarium.termquarium.console import (
     run_console_command,
 )
 from examples.aquarium.termquarium.constants import *
-from examples.aquarium.termquarium.dreams import choose_dream
+from examples.aquarium.termquarium.dreams import choose_dream, make_dream
 from examples.aquarium.termquarium.economy import (
     compute_attractiveness,
     compute_visitor_income,
@@ -276,10 +276,17 @@ from examples.aquarium.termquarium.styles import (
     VIGNETTE_STYLE,
     WATER_LINE,
 )
-from examples.aquarium.termquarium.tank_objects import Decoration, Food, decoration_at
+from examples.aquarium.termquarium.tank_objects import (
+    Decoration,
+    Food,
+    TigerShark,
+    Wood,
+    decoration_at,
+)
 from examples.aquarium.termquarium.ui import (
     build_achievements_menu,
     build_dream_view,
+    build_forest_scene,
     build_help_menu,
     build_pause_menu,
     build_restore_menu,
@@ -300,6 +307,15 @@ import math
 def main() -> None:
     app = App(full=True, style=Style(fg="white", bg="black"), title="TermQuarium")
     app.tick_interval = 0.05  # continuous redraws; each Fish gates its own dt
+    # The real, persistent aquarium scene -- the exact same list object as
+    # app.widgets from here on (an alias, not a copy), so every existing
+    # app.add()/app.widgets.remove()/insert() call below keeps working
+    # completely unchanged. Only meaningful once the Forest exists (see
+    # _enter_forest()/_leave_forest()): app.widgets gets pointed at
+    # `forest_widgets` instead while the Forest is shown, and back at this
+    # same object on Leave -- nothing in between needs to know that ever
+    # happened.
+    aquarium_widgets = app.widgets
 
     app.add(
         Label(
@@ -328,6 +344,27 @@ def main() -> None:
     )
     foods = []
     fish = []
+    # Exploration Update Slice 1: live Wood items currently sitting in the
+    # Forest, regardless of whether that scene is the one currently shown
+    # -- mirrors `foods`' own shape. `in_forest` mirrors `paused`'s shared-
+    # mutable-flag pattern, checked by _on_mouse()/_check_foraging() alike.
+    forest_wood = []
+    in_forest = {"value": False}
+    # The Tiger Shark currently prowling the Forest during a forage-danger
+    # event, or None (see _check_forest_danger()) -- transient, at most one
+    # at a time, and never persisted (a save mid-visit just resets like a
+    # fish mid-forage-trip does). Same shared-mutable-dict shape as
+    # `in_forest`, so the per-second check can carry it across ticks.
+    forest_shark = {"widget": None, "until": None}
+    # Built once, at boot -- see build_forest_scene()'s own docstring for
+    # why fish/wood don't need to be part of this initial construction.
+    # `forest_button` is a real Button from the start too, just not
+    # attached to `aquarium_widgets` (so not visible/clickable) until
+    # _unlock_forest() adds it.
+    forest_widgets, forest_stats_label, forest_bounds = build_forest_scene(
+        app, lambda: _leave_forest(), lambda: paused["value"]
+    )
+    forest_button = Button(59, 2, "Enter Forest").on_click(lambda _w: _enter_forest())
     state = {
         "money": 120,
         "food": 15,
@@ -336,6 +373,7 @@ def main() -> None:
         "welfare_enabled": True,
         "bubbles_enabled": True,
         "treats": {},
+        "forest_unlocked": False,
     }
     hungry_warning_active = {"value": False}
     day_count = {"n": 0}
@@ -347,6 +385,13 @@ def main() -> None:
     # worst case after a reload is one re-logged crossing, not worth the
     # save-format churn to avoid.
     relationship_tier_seen: dict = {}
+    # Fish ids already announced as having reached Elder (see
+    # _check_milestone_achievements()) -- the achievement itself is
+    # account-wide/one-shot already (_unlock_achievement()'s own guard),
+    # but the per-fish "I'm getting older" memory line needs its own
+    # one-shot tracking so it doesn't repeat every single day a fish stays
+    # Elder. Session-only, same reasoning as relationship_tier_seen above.
+    elder_announced: set = set()
     # None until Cloud Saves is set up (or restored via an existing key) on
     # this machine -- see _open_settings()'s Cloud Saves section. Kept
     # separate from `state`/save snapshots deliberately: the key lives with
@@ -424,6 +469,14 @@ def main() -> None:
             f"   {icon} {environment['phase']}, {environment['temperature']:.0f}°C"
         )
 
+    def _in_tank(f: Fish) -> bool:
+        # True only for a fish genuinely present in the aquarium right now
+        # -- excludes a fish away in the Forest *and* one mid-transit
+        # between biomes (see _check_foraging()), whose fx/fy are stale
+        # tank coordinates that must never spuriously match real tank-only
+        # checks (shark scares, night-event pairing, dream assignment).
+        return f.biome == "aquarium" and f._travel_until is None
+
     def _unlock_achievement(achievement_id: str) -> None:
         # A no-op past the first call for any given id -- every call site
         # below fires unconditionally whenever its event happens, trusting
@@ -458,14 +511,20 @@ def main() -> None:
         f.memory_log.append(f"[Day {day_count['n']}] {text}")
         del f.memory_log[:-MEMORY_LOG_LIMIT]
 
-    def _log_departure(departed: Fish) -> None:
+    def _log_departure(departed: Fish, cause: str | None = None) -> None:
         # Must run before clear_relationships(departed, fish) -- that's what
         # erases the bond info this reads. A deliberately simpler version of
         # "the tank is getting quieter": one line per real departure, for
         # bonded tankmates only, not a batched roster-comparison narrative.
+        # The standard line's exact wording is load-bearing: dreams.py's
+        # _DEPARTURE_RE matches it verbatim to power reunion dreams, so it
+        # must stay identical for every cause of death, including this
+        # optional `cause` flavor line, which is purely additive.
         for other in fish:
             if other is not departed and departed in other.relationships:
                 _log_memory(other, f"{departed.display_name} isn't around anymore.")
+                if cause:
+                    _log_memory(other, cause.format(name=departed.display_name))
 
     def _open_dream(f: Fish) -> None:
         app.open_overlay(
@@ -613,6 +672,12 @@ def main() -> None:
         app.widgets.remove(food)
 
     def _on_eat_fish(eaten):
+        # fish.py's own predator-eats-prey code already does
+        # fish_list.remove(target) right before calling this -- eaten is
+        # never in `fish` by this point (see test_shark_eats_nearby_prey_
+        # and_is_fed). A shark only ever hunts in the aquarium scene (a
+        # forest-biome fish can't be reached -- see Fish.draw()'s early
+        # forest-mode return), so `eaten` is always in aquarium_widgets.
         app.widgets.remove(eaten)
         _log_departure(eaten)
         clear_relationships(eaten, fish)
@@ -703,9 +768,12 @@ def main() -> None:
         unit = "" if item.pack_size == 1 else f" x{item.pack_size}"
         app.toast(f"Bought {item.kind}{unit}.", level="success")
 
-    def _feed_treat(f: Fish, kind: str) -> None:
-        state["treats"][kind] -= 1
-        f.hunger, f.health = feed(f.hunger, f.health)
+    def _treat_reaction(f: Fish, kind: str) -> None:
+        # The flavor half of eating a treat -- toast/achievement/diary, no
+        # inventory or hunger side effects. Shared by _feed_treat() (feed a
+        # specific fish from the Inspector) and a dropped special food's
+        # on_eaten hook (see _drop_special_food()), so both paths react
+        # identically no matter how the treat reached the fish.
         if kind == "Pizza":
             # Universal delight, regardless of species or favorite --
             # matching Pizza's flavor text (see constants.TREAT_SHOP_ITEMS):
@@ -718,8 +786,8 @@ def main() -> None:
             _unlock_achievement("mystery_craving")
             _log_memory(f, "I ate pizza 🍕. It was delicious!")
         elif kind in f.favorite_foods:
-            # Flavor only -- same feed() relief as any other treat above,
-            # just a nicer reaction. Personality, not a better stat stick.
+            # Flavor only -- same feed() relief as any other treat, just a
+            # nicer reaction. Personality, not a better stat stick.
             item = next(i for i in TREAT_SHOP_ITEMS if i.kind == kind)
             app.toast(
                 f"{f.display_name} lights up at the {kind}! Favorite food.",
@@ -730,7 +798,33 @@ def main() -> None:
             _log_memory(f, f"Ate my favorite: {kind} {item.emoji}.")
         else:
             app.toast(f"Fed {f.display_name} some {kind}.", level="success")
+
+    def _feed_treat(f: Fish, kind: str) -> None:
+        state["treats"][kind] -= 1
+        f.hunger, f.health = feed(f.hunger, f.health)
+        _treat_reaction(f, kind)
         _refresh_stats()
+
+    def _drop_special_food(kind: str, x: float, y: float) -> Food:
+        # Drop one piece of a special food (a treat kind) into the water at
+        # (x, y). Unlike _feed_treat() it doesn't pick a fish or apply
+        # relief itself: it's a real Food in the tank that whichever fish
+        # reaches it eats (fish.py applies the feed()), and its on_eaten
+        # hook then fires _treat_reaction() for that eater. Callers handle
+        # any inventory accounting (the HUD dropdown) or skip it (the cheat
+        # console's spawn()).
+        item = next((i for i in TREAT_SHOP_ITEMS if i.kind == kind), None)
+        glyph = item.emoji if item is not None else Food.GLYPH
+        food = Food(x, y, glyph=glyph, kind=kind)
+
+        def _eaten(eater: Fish) -> None:
+            _treat_reaction(eater, kind)
+            _refresh_stats()
+
+        food.on_eaten = _eaten
+        foods.append(food)
+        app.add(food)
+        return food
 
     def _add_decoration(item: DecorationItem) -> None:
         width = max(text_width(line) for line in item.art)
@@ -802,13 +896,31 @@ def main() -> None:
         """Removes every fish/food/decoration widget and resets `state`/
         `day_count`/`current_save` back to defaults -- the common first
         half of both loading a save (_load_snapshot) and starting fresh
-        mid-session (_return_to_main_menu()'s "New Aquarium")."""
+        mid-session (_return_to_main_menu()'s "New Aquarium"). Callers
+        already guarantee the Forest isn't the active scene at this point
+        (see _return_to_main_menu()) -- `app.widgets` here is always
+        `aquarium_widgets`, but a fish could still be away in the Forest
+        (or its Wood sitting there) when this runs, so those are cleaned
+        up explicitly rather than assumed empty."""
         for widget in [*foods, *fish, *decorations]:
             if widget in app.widgets:
                 app.widgets.remove(widget)
+            if widget in forest_widgets:
+                forest_widgets.remove(widget)
+        for wood in forest_wood:
+            if wood in forest_widgets:
+                forest_widgets.remove(wood)
+        if forest_shark["widget"] is not None:
+            if forest_shark["widget"] in forest_widgets:
+                forest_widgets.remove(forest_shark["widget"])
+            forest_shark["widget"] = None
+            forest_shark["until"] = None
+        if forest_button in app.widgets:
+            app.widgets.remove(forest_button)
         foods.clear()
         fish.clear()
         decorations.clear()
+        forest_wood.clear()
         state.clear()
         state.update(
             {
@@ -819,15 +931,24 @@ def main() -> None:
                 "welfare_enabled": True,
                 "bubbles_enabled": True,
                 "treats": {},
+                "forest_unlocked": False,
             }
         )
         day_count["n"] = 0
         current_save["name"] = None
 
     def _load_snapshot(snapshot: dict) -> None:
-        """Replace the tank from a validated save while retaining the UI."""
+        """Replace the tank from a validated save while retaining the UI.
+        Deliberately doesn't restore which biome a fish was in or any Wood
+        currently sitting in the Forest -- a fish mid-forage-trip at save
+        time just resets to the aquarium on load, and Wood simply
+        respawns over time; only whether the Forest itself is unlocked
+        (state["forest_unlocked"], restored generically below like every
+        other state flag) survives."""
         _clear_tank()
         state.update(snapshot.get("state", {}))
+        if state.get("forest_unlocked") and forest_button not in aquarium_widgets:
+            aquarium_widgets.append(forest_button)
         day_count["n"] = int(snapshot.get("day", 0))
         for saved in snapshot.get("decorations", []):
             item = DECORATION_CATALOG.get(saved.get("kind"))
@@ -867,6 +988,7 @@ def main() -> None:
                 price=species.price,
                 environment=environment,
                 paused=paused,
+                favorite_foods=species.favorite_foods,
             )
             f.display_name = saved.get("name", species.name)
             for attr in (
@@ -995,10 +1117,50 @@ def main() -> None:
     def _open_shop():
         app.open_overlay(
             _build_shop(
-                app, state, _spawn_fish, _buy_food, _add_decoration, _buy_treat
+                app,
+                state,
+                _spawn_fish,
+                _buy_food,
+                _add_decoration,
+                _buy_treat,
+                _unlock_forest,
             ),
             close_on_click_outside=True,
         )
+
+    def _unlock_forest() -> None:
+        state["forest_unlocked"] = True
+        if forest_button not in aquarium_widgets:
+            aquarium_widgets.append(forest_button)
+        app.toast(
+            "Forest unlocked! Hungry fish may now wander off to forage.",
+            level="success",
+            icon="🌲",
+        )
+
+    def _enter_forest() -> None:
+        # The aquarium's own "Enter Forest" button (forest_button, in
+        # aquarium_widgets) is a separate widget from the Forest scene's
+        # own "Leave Forest" button (built into forest_widgets) -- since
+        # each only ever exists in the scene you can reach it from, there's
+        # no toggle-label bookkeeping needed on either one.
+        if in_forest["value"]:
+            return
+        in_forest["value"] = True
+        forest_stats_label.text = (
+            f"Money: ${state['money']}   Wood in the forest: {len(forest_wood)}"
+        )
+        app.widgets = forest_widgets
+        app.focus(None)
+        app.invalidate()
+
+    def _leave_forest() -> None:
+        if not in_forest["value"]:
+            return
+        in_forest["value"] = False
+        app.widgets = aquarium_widgets
+        app.focus(None)
+        app.invalidate()
 
     def _open_settings():
         def _setup_cloud():
@@ -1092,6 +1254,77 @@ def main() -> None:
     def _open_help():
         app.open_overlay(build_help_menu(app), close_on_click_outside=True)
 
+    # Representative day-fraction for each phase the console's set_time()
+    # accepts -- midway through Morning/Day, and safely into Night (see
+    # world.get_day_phase()'s NIGHT_START/NIGHT_END/MORNING_END bands).
+    _PHASE_FRACTIONS = {"morning": 0.22, "day": 0.52, "night": 0.875}
+
+    def _set_day_phase(phase: str) -> str:
+        # Shift session_start so the derived day-fraction lands in the target
+        # phase, then recompute immediately -- a real move of the same clock
+        # _update_environment() reads every tick (aging/day_count run off a
+        # separate app.every timer, so this never touches them). Letting the
+        # normal transition side effects fire (dreams at dusk, the morning
+        # vignette at dawn) is deliberate: a real effect, not a cheat-only path.
+        nonlocal session_start
+        key = str(phase).strip().lower()
+        if key not in _PHASE_FRACTIONS:
+            raise ValueError('Time must be "day", "morning", or "night".')
+        session_start = time.monotonic() - _PHASE_FRACTIONS[key] * AGE_SECONDS_PER_DAY
+        _update_environment()
+        return environment["phase"]
+
+    def _console_spawn_food(kind: str, amount: int):
+        item = next(
+            (i for i in TREAT_SHOP_ITEMS if i.kind.lower() == str(kind).lower()), None
+        )
+        if item is None:
+            names = ", ".join(i.kind for i in TREAT_SHOP_ITEMS)
+            raise ValueError(f"Unknown special food: {kind!r}. Try one of: {names}.")
+        x0, y0, x1, y1 = bounds
+        mx, my = mouse_pos["x"], mouse_pos["y"]
+        at_mouse = (
+            mx is not None and my is not None and x0 <= mx <= x1 and y0 <= my <= y1
+        )
+        for _ in range(amount):
+            if at_mouse:
+                x = min(x1, max(x0, mx + random.uniform(-2.0, 2.0)))
+                y = min(y1, max(y0, my + random.uniform(-1.0, 1.0)))
+            else:
+                # No usable mouse position (console covers the screen, or the
+                # cursor's outside the tank) -- scatter near the surface so
+                # the food still lands where fish can reach it.
+                x = random.uniform(x0, x1)
+                y = random.uniform(y0, min(y1, y0 + 2.0))
+            _drop_special_food(item.kind, x, y)
+        return amount, item.kind
+
+    def _give_nightmare(f: Fish, variant: str = None, scare: bool = True) -> None:
+        # A forced bad dream that plays out exactly like a natural one
+        # (_assign_dreams): by default the dream shows first (😴💭) and, after
+        # NIGHTMARE_WAKE_DELAY_SECONDS, _process_nightmares() fires the wake-up
+        # scare (😨) and the relocation-to-a-friend follow-up. Setting the timer
+        # rather than scaring on the spot is what lets you actually watch the
+        # 😴💭 before the 😨 -- scaring immediately clears the dream (a wake
+        # wipes f.dream) before it's ever visible. `variant` forces one specific
+        # nightmare (e.g. "ice"); `scare=False` skips the wake-up entirely, so
+        # the bad dream just *lingers* on the sleeping fish indefinitely (handy
+        # for sitting and watching one, or reproducing a dream-specific bug).
+        f.dream = make_dream(f, "bad", variant_title=variant)
+        _log_memory(f, f"I dreamed about {f.dream.title}. {f.dream.description}")
+        if scare:
+            f._nightmare_wake_at = time.monotonic() + NIGHTMARE_WAKE_DELAY_SECONDS
+
+    def _give_dream(f: Fish, category: str = None) -> str:
+        key = (category or "happy").strip().lower()
+        if key in ("bad", "reunion"):
+            raise ValueError(
+                "give_dream is for nice dreams -- use give_nightmare for a bad one."
+            )
+        f.dream = make_dream(f, key)  # raises ValueError on an unknown category
+        _log_memory(f, f"I dreamed about {f.dream.title}. {f.dream.description}")
+        return f.dream.title
+
     def _open_console():
         # A dev/testing tool (backtick key) -- built fresh each time so its
         # command registry always closes over the *current* fish/state,
@@ -1105,6 +1338,10 @@ def main() -> None:
             buy_treat=_buy_treat,
             add_decoration=_add_decoration,
             refresh_stats=_refresh_stats,
+            set_day_phase=_set_day_phase,
+            spawn_food=_console_spawn_food,
+            give_nightmare=_give_nightmare,
+            give_dream=_give_dream,
         )
         console = CheatConsole(
             lambda text: run_console_command(commands, text), style=app.style
@@ -1190,6 +1427,39 @@ def main() -> None:
     app.add(Button(29, 2, "Save").on_click(lambda _w: _save_game()))
     app.add(Button(39, 2, "Load").on_click(lambda _w: _open_load_menu()))
     app.add(Button(49, 2, "Pause").on_click(lambda _w: _open_pause_menu()))
+
+    def _on_treat_selected(kind: str) -> None:
+        # The HUD's faster path for handing out treats: instead of opening
+        # each fish's Inspector and feeding it there, pick a treat here and
+        # it drops into the water for whoever reaches it first (same
+        # _drop_special_food()/on_eaten reaction as the console's spawn(),
+        # but this one spends from the treats you actually bought). Nothing
+        # to drop -> a nudge toward the Shop rather than a silent no-op.
+        if kind is None:
+            return  # the leading "Drop treat…" hint row -- not a real choice
+        have = state["treats"].get(kind, 0)
+        if have <= 0:
+            app.toast(f"No {kind} to drop -- buy some in the Shop.", level="warning")
+            return
+        state["treats"][kind] = have - 1
+        x0, y0, x1, y1 = bounds
+        _drop_special_food(
+            kind, random.uniform(x0, x1), random.uniform(y0, min(y1, y0 + 2.0))
+        )
+        app.toast(f"Dropped a {kind} into the tank.", level="info")
+
+    # A leading non-choice row makes the closed dropdown label itself the
+    # affordance ("🍤 Drop treat…"), so no separate caption Label is needed.
+    # It lives on the stats row (y=1), right-aligned to the terminal so it
+    # sits in the free space past the stats readout and never runs off a
+    # narrow screen (the label widths count an emoji as one char but it
+    # renders two cells wide, hence the extra slack).
+    _treat_items = [ListItem("🍤 Drop treat…", None)]
+    _treat_items += [ListItem(f"{i.emoji} {i.kind}", i.kind) for i in TREAT_SHOP_ITEMS]
+    _treat_dd_w = max(len(it.text) for it in _treat_items) + 7
+    _treat_dropdown = Dropdown(max(2, app.cols - _treat_dd_w), 1, _treat_items)
+    _treat_dropdown.on_select(_on_treat_selected)
+    app.add(_treat_dropdown)
     app.on_key("s", lambda: _open_shop())
     app.on_key("S", lambda: _open_shop())
     app.on_key("g", lambda: _open_settings())
@@ -1210,8 +1480,21 @@ def main() -> None:
             return False  # not consumed -- normal hover dispatch still runs (tooltips)
         if any(e.modal for e in app._overlays):
             return False  # a modal (Shop/Inspector/prompt) is open -- let it handle its own clicks
+        if in_forest["value"]:
+            # The Forest isn't read-only -- clicking a fish there opens the
+            # exact same Inspector as in the tank -- but there's no water
+            # to feed and no decorations to sell here (yet), so nothing
+            # else in this handler applies.
+            if isinstance(event, MouseClick) and event.btn == 0:
+                forest_fish = [f for f in fish if f.biome == "forest"]
+                clicked = fish_at(forest_fish, event.col, event.row)
+                if clicked is not None:
+                    _open_inspector(clicked)
+                    return True
+            return False
         if isinstance(event, MouseClick) and event.btn == 0:
-            clicked = fish_at(fish, event.col, event.row)
+            tank_fish = [f for f in fish if _in_tank(f)]
+            clicked = fish_at(tank_fish, event.col, event.row)
             if clicked is not None:
                 if clicked.dream is not None:
                     _open_dream(clicked)
@@ -1405,8 +1688,10 @@ def main() -> None:
         # wired up yet (no mechanic exists for them today).
         counted_together = set()
         for a in fish:
+            if not _in_tank(a):
+                continue
             for b in fish:
-                if a is b:
+                if a is b or not _in_tank(b):
                     continue
                 key = frozenset((id(a), id(b)))
                 if key in counted_together:
@@ -1474,7 +1759,8 @@ def main() -> None:
         # counterpart to the shared-floor "watched the moon" memory above.
         for f in fish:
             if (
-                f.sleeping_in is None
+                _in_tank(f)
+                and f.sleeping_in is None
                 and f.friend is None
                 and f.rival is None
                 and f.favorite_decoration is not None
@@ -1488,7 +1774,7 @@ def main() -> None:
 
         counted_gave_up = set()
         for f in fish:
-            if f.sleeping_in is not None:
+            if not _in_tank(f) or f.sleeping_in is not None:
                 continue
             housed_nearby = [
                 o
@@ -1563,6 +1849,324 @@ def main() -> None:
                 f._wake_attempts_used += 1
                 f._wake_next_attempt = now + WAKE_ATTEMPT_INTERVAL_SECONDS
 
+    def _release_home(f: Fish) -> None:
+        # Shared by "starts traveling to the Forest" below and the
+        # nightmare reaction -- a fish leaving the tank (for whatever
+        # reason) can't keep holding a claimed container behind it.
+        if f.sleeping_in is not None:
+            f.fx, f.fy = f.sleeping_in.fx, f.sleeping_in.fy
+            f.sleeping_in = None
+        f._entered = False
+        f._awake_in_home = False
+        f._holding_asleep = False
+
+    def _check_foraging() -> None:
+        # Exploration Update Slice 1 -- entirely timer-driven (no per-frame
+        # steering), so it's exactly as correct whether or not the Forest
+        # happens to be the scene currently shown (see constants.py's
+        # comment on FOREST_UNLOCK_PRICE). Order matters within one tick:
+        # an arrival is resolved before that same fish is considered for
+        # its *next* step (foraging fresh off the boat, heading home fresh
+        # off a successful forage), so nothing waits a whole extra second
+        # for something that already happened this tick.
+        if not state.get("forest_unlocked"):
+            return
+        now = time.monotonic()
+
+        # 1. Decide to travel (aquarium -> forest), once hungry enough --
+        # personality-flavored (Phase 2): Shy opts out entirely (consistent
+        # with Shy avoiding things elsewhere -- the mouse, taking a
+        # container over company at night); Greedy/Explorer are eager, so
+        # their own chance is boosted; a Friendly fish can additionally
+        # join a Friend who's already heading out/there, regardless of its
+        # own hunger ("Steve's going, I'll help").
+        for f in fish:
+            if not (_in_tank(f) and not f.is_predator):
+                continue
+            joined_friend = None
+            goes = False
+            if f.hunger >= HUNGER_WARNING_THRESHOLD and not (
+                f.personality == "Shy" and FOREST_SHY_OPT_OUT
+            ):
+                chance = FOREST_TRAVEL_CHANCE_PER_CHECK
+                if f.personality == "Greedy":
+                    chance *= FOREST_GREEDY_CHANCE_MULT
+                elif f.personality == "Explorer":
+                    chance *= FOREST_EXPLORER_CHANCE_MULT
+                goes = random.random() < chance
+            if not goes and f.personality == "Friendly" and f.friend is not None:
+                friend = f.friend
+                friend_heading_out = (
+                    friend.biome == "forest" or friend._travel_target == "forest"
+                )
+                if friend_heading_out and random.random() < FOREST_FRIEND_JOIN_CHANCE:
+                    goes = True
+                    joined_friend = friend
+            if not goes:
+                continue
+
+            _release_home(f)
+            if f in aquarium_widgets:
+                aquarium_widgets.remove(f)
+            f._travel_until = now + FOREST_TRAVEL_SECONDS
+            f._travel_target = "forest"
+            if joined_friend is not None:
+                memory_line = f"{joined_friend.display_name}'s going. I'll help."
+                toast_line = (
+                    f"{f.display_name} joined {joined_friend.display_name} in "
+                    "the forest."
+                )
+            elif f.personality == "Greedy":
+                memory_line = "I'm hungry. I'm going."
+                toast_line = f"{f.display_name} went looking for food in the forest."
+            elif f.personality == "Explorer":
+                memory_line = "The forest? I'm already halfway there."
+                toast_line = f"{f.display_name} went looking for food in the forest."
+            else:
+                memory_line = "I went looking for food in the forest."
+                toast_line = f"{f.display_name} went looking for food in the forest."
+            _log_memory(f, memory_line)
+            # Without this, a hungry fish leaving the tank is a silent
+            # vanish -- easy to mistake for a shark kill or a crash,
+            # especially if it happens right after the fish narrowly
+            # survived one. Every other way a fish leaves the tank
+            # (eaten, starved, old age) already toasts; departure to
+            # forage should too.
+            app.toast(toast_line, level="info", icon="🌲")
+
+        # 2. Resolve arrivals (either direction).
+        for f in fish:
+            if f._travel_until is None or now < f._travel_until:
+                continue
+            destination = f._travel_target
+            f._travel_until = None
+            f._travel_target = None
+            f.biome = destination
+            if destination == "forest":
+                fx0, fy0, fx1, fy1 = forest_bounds
+                f.fx = random.uniform(fx0, fx1)
+                f.fy = random.uniform(fy0, fy1)
+                f.x, f.y = round(f.fx), round(f.fy)
+                f._forest_arrived_at = now
+                if f not in forest_widgets:
+                    forest_widgets.append(f)
+                # Friend collaboration (Phase 2): a shared diary entry (for
+                # both) when their paths genuinely cross in the Forest,
+                # rather than a full joint-travel state machine -- the
+                # concrete, scoped version of "friend collaboration on
+                # forage trips" from the Exploration Update vision.
+                friend = f.friend
+                if friend is not None and friend.biome == "forest":
+                    _log_memory(
+                        f,
+                        f"I found {friend.display_name} in the forest. Glad I'm "
+                        "not alone out here.",
+                    )
+                    _log_memory(
+                        friend,
+                        f"{f.display_name} found me in the forest. We looked "
+                        "for wood together.",
+                    )
+                    app.toast(
+                        f"{f.display_name} and {friend.display_name} are "
+                        "exploring the forest together.",
+                        level="info",
+                        icon="🌲",
+                    )
+            else:
+                f._forest_arrived_at = None
+                if f in forest_widgets:
+                    forest_widgets.remove(f)
+                x0, y0, x1, y1 = bounds
+                f.fx = random.uniform(x0, x1)
+                f.fy = random.uniform(y0, y1)
+                f.x, f.y = round(f.fx), round(f.fy)
+                if f not in aquarium_widgets:
+                    aquarium_widgets.append(f)
+                if f.carrying == "Wood":
+                    f.carrying = None
+                    state["money"] += WOOD_SELL_PRICE
+                    _refresh_stats()
+                    _log_memory(f, "I brought back a piece of wood.")
+                    app.toast(
+                        f"{f.display_name} brought back a piece of wood. Sold "
+                        f"for ${WOOD_SELL_PRICE}.",
+                        level="success",
+                        icon="🪵",
+                    )
+
+        # 3. Forage once actually in the Forest with nothing to carry yet.
+        # The dwell-time gate keeps a fish visibly present for a beat
+        # rather than potentially foraging on the very first check right
+        # after it arrives. It doesn't head home immediately on a success --
+        # it picks up the wood and lingers with it (step 3b), so the find
+        # is actually seen and a Tiger Shark has a carrying fish to scare.
+        for f in fish:
+            if (
+                f.biome == "forest"
+                and f._travel_until is None
+                and f.carrying is None
+                and f._forest_arrived_at is not None
+                and now - f._forest_arrived_at >= FOREST_MIN_DWELL_SECONDS
+                and forest_wood
+                and random.random() < FOREST_FORAGE_CHANCE_PER_CHECK
+            ):
+                wood = forest_wood.pop()
+                if wood in forest_widgets:
+                    forest_widgets.remove(wood)
+                f.carrying = "Wood"
+                # Reuse _forest_arrived_at as the linger clock now that
+                # carrying is set (step 3b distinguishes the two phases by
+                # `carrying`), rather than adding a third Forest timestamp.
+                f._forest_arrived_at = now
+
+        # 3b. A fish that's found its wood heads home once it's lingered
+        # with it a moment (FOREST_CARRY_LINGER_SECONDS) -- deterministic,
+        # not a roll, so it always makes the trip back. A Tiger Shark can
+        # still catch it during this window (see _check_forest_danger()),
+        # which is the whole point of the linger.
+        for f in fish:
+            if (
+                f.biome == "forest"
+                and f._travel_until is None
+                and f.carrying == "Wood"
+                and f._forest_arrived_at is not None
+                and now - f._forest_arrived_at >= FOREST_CARRY_LINGER_SECONDS
+            ):
+                f._forest_arrived_at = None
+                if f in forest_widgets:
+                    forest_widgets.remove(f)
+                f._travel_until = now + FOREST_TRAVEL_SECONDS
+                f._travel_target = "aquarium"
+
+        # 4. Wood slowly replenishes on its own.
+        if (
+            len(forest_wood) < WOOD_MAX_COUNT
+            and random.random() < WOOD_SPAWN_CHANCE_PER_CHECK
+        ):
+            fx0, fy0, fx1, fy1 = forest_bounds
+            item = Wood(random.uniform(fx0, fx1), random.uniform(fy0, fy1))
+            forest_wood.append(item)
+            forest_widgets.append(item)
+
+    def _flee_from_tiger_shark(forest_fish, now: float) -> None:
+        # Everyone in the Forest bolts for home the instant a Tiger Shark is
+        # around -- dropping any Wood they were carrying right where they
+        # stand (a carrying fish dropping its load to flee is the one
+        # genuinely new detail of forage-danger). Nobody is ever caught:
+        # this only ever sends fish home, never removes one. Diary lines
+        # stay in the fish's innocent, cause-and-effect voice (they don't
+        # grasp money -- see the Exploration Update vision's framing note),
+        # and are logged in a second pass so a "we both ran" line can see
+        # the whole fleeing group.
+        dropped = set()
+        for f in forest_fish:
+            if f.carrying == "Wood":
+                f.carrying = None
+                item = Wood(f.fx, f.fy)
+                forest_wood.append(item)
+                forest_widgets.append(item)
+                dropped.add(f)
+            f._forest_arrived_at = None
+            if f in forest_widgets:
+                forest_widgets.remove(f)
+            f._travel_until = now + FOREST_TRAVEL_SECONDS
+            f._travel_target = "aquarium"
+
+        fled = set(forest_fish)
+        for f in forest_fish:
+            friend = f.friend
+            if friend is not None and friend in fled:
+                _log_memory(
+                    f,
+                    f"{friend.display_name} and I ran from a huge fish. We both "
+                    "made it home.",
+                )
+            elif f in dropped:
+                _log_memory(
+                    f,
+                    "A huge fish appeared out of nowhere. I dropped my wood and "
+                    "swam home.",
+                )
+            else:
+                _log_memory(
+                    f, "A huge fish chased me out of the forest. I made it home."
+                )
+
+        names = [f.display_name for f in forest_fish]
+        shout = '"DROP THE LOG!" ' if dropped else ""
+        if len(names) == 1:
+            message = (
+                f"{shout}A tiger shark spooked {names[0]} out of the forest. "
+                "Safe, but no wood this time."
+            )
+        elif len(names) == 2:
+            message = (
+                f"{shout}A tiger shark! {names[0]} and {names[1]} bolted for "
+                "home -- both made it back safe."
+            )
+        else:
+            message = (
+                f"{shout}A tiger shark scattered the foragers -- all "
+                f"{len(names)} made it home safe."
+            )
+        app.toast(message, level="warning", icon="🦈")
+
+    def _check_forest_danger() -> None:
+        # Danger while foraging (Exploration Update vision): a Tiger Shark
+        # can prowl into the Forest while fish are there. Unlike the tank's
+        # own Shark it never eats -- it's a scare that sends every foraging
+        # fish fleeing home (dropping any wood), and everyone survives.
+        # Entirely timer/state-driven like the rest of the Forest, so it
+        # stays correct regardless of which scene is currently shown.
+        if not state.get("forest_unlocked"):
+            return
+        now = time.monotonic()
+
+        if forest_shark["widget"] is None:
+            # A shark only ever appears when there's actually someone to
+            # menace (never prowls an empty forest) and none is already
+            # visiting.
+            present = [
+                f
+                for f in fish
+                if f.biome == "forest" and f._travel_until is None and not f.is_predator
+            ]
+            if not present:
+                return
+            if random.random() >= TIGER_SHARK_APPEAR_CHANCE_PER_CHECK:
+                return
+            fx0, fy0, fx1, fy1 = forest_bounds
+            from_left = random.random() < 0.5
+            start_x, vx = (
+                (fx0, TIGER_SHARK_SPEED) if from_left else (fx1, -TIGER_SHARK_SPEED)
+            )
+            shark = TigerShark(
+                start_x, random.uniform(fy0, fy1), vx, lambda: paused["value"]
+            )
+            forest_shark["widget"] = shark
+            forest_shark["until"] = now + TIGER_SHARK_STAY_SECONDS
+            forest_widgets.append(shark)
+        elif now >= forest_shark["until"]:
+            # Visit's over -- it swims off and the Forest is safe again.
+            if forest_shark["widget"] in forest_widgets:
+                forest_widgets.remove(forest_shark["widget"])
+            forest_shark["widget"] = None
+            forest_shark["until"] = None
+            return
+
+        # While the shark is present nobody just stands there -- flee the
+        # fish that were here when it arrived plus any that blunder in
+        # mid-visit (an already-fleeing fish has _travel_until set, so it's
+        # excluded here and never re-toasted).
+        present = [
+            f
+            for f in fish
+            if f.biome == "forest" and f._travel_until is None and not f.is_predator
+        ]
+        if present:
+            _flee_from_tiger_shark(present, now)
+
     def _check_shark_scares() -> None:
         # Fills in relationships.py's long-noted gap ("protecting from a
         # shark" was never a real mechanic) -- every non-predator fish
@@ -1577,7 +2181,10 @@ def main() -> None:
         if not sharks:
             return
         for f in fish:
-            if f.is_predator:
+            if f.is_predator or f.biome != "aquarium" or f._entered:
+                # _entered covers both a fish already asleep in a container
+                # and one already hiding from this very Shark -- either way
+                # it's already safe and shouldn't be re-evaluated here.
                 continue
             near_shark = any(
                 math.hypot(f.fx - s.fx, f.fy - s.fy) <= SHARK_SCARE_RADIUS
@@ -1594,6 +2201,15 @@ def main() -> None:
             )
             if asleep:
                 _log_memory(f, "Slept through a shark getting close. Impressive.")
+                continue
+            shelter = f._nearest_container_with_room()
+            if shelter is not None:
+                # Hiding beats a rescue -- draw()'s new _hiding_in branch
+                # takes it from here (steer to the shelter, then invisible
+                # and safe once it arrives, same as sleeping in a
+                # container). No same-tick rescuer race to worry about.
+                f._hiding_in = shelter
+                _log_memory(f, f"I hid in the {shelter.kind} until the shark passed.")
                 continue
             rescuer = next(
                 (
@@ -1705,9 +2321,19 @@ def main() -> None:
         # notice-worthy exception (see constants.DREAM_CHANCE). Mirrors the
         # same hunger gate Fish.draw() itself uses to decide `sleeping` at
         # the start of a fresh Night (the `_holding_asleep` half of that
-        # condition doesn't apply yet this early).
+        # condition doesn't apply yet this early) -- including excluding
+        # predators, which never sleep at all (see Fish.draw()'s own
+        # `sleeping` computation for why a Shark shouldn't get a bedtime
+        # story either) and a fish currently away in the Forest, or
+        # mid-transit -- it isn't asleep in the tank, so nothing to dream
+        # about there tonight.
         for f in fish:
-            if f.hunger <= SLEEP_HUNGER_THRESHOLD and random.random() < DREAM_CHANCE:
+            if (
+                not f.is_predator
+                and _in_tank(f)
+                and f.hunger <= SLEEP_HUNGER_THRESHOLD
+                and random.random() < DREAM_CHANCE
+            ):
                 f.dream = choose_dream(f)
                 _log_memory(
                     f, f"I dreamed about {f.dream.title}. {f.dream.description}"
@@ -1759,7 +2385,13 @@ def main() -> None:
                 dead.append(f)
         for f in dead:
             fish.remove(f)
-            app.widgets.remove(f)
+            # Not necessarily in app.widgets right now -- e.g. away in the
+            # Forest, or mid-travel there -- so check both persistent
+            # scene lists rather than assuming which one currently holds it.
+            if f in aquarium_widgets:
+                aquarium_widgets.remove(f)
+            if f in forest_widgets:
+                forest_widgets.remove(f)
             _log_departure(f)
             clear_relationships(f, fish)
             app.toast(f"{f.display_name} starved to death...", level="error", icon="💀")
@@ -1785,6 +2417,8 @@ def main() -> None:
         _process_sleepy_holds()
         _check_shark_scares()
         _process_nightmares()
+        _check_foraging()
+        _check_forest_danger()
 
         # Visitor donations pay out the moment they happen instead of being
         # bundled into the once-a-day summary -- see roll_visitor_donation()
@@ -1870,6 +2504,13 @@ def main() -> None:
             _unlock_achievement("one_week_in")
         if any(f.sleeping_in is not None for f in fish):
             _unlock_achievement("tucked_in")
+        for f in fish:
+            if f.growth_stage == "Elder" and id(f) not in elder_announced:
+                elder_announced.add(id(f))
+                _unlock_achievement("golden_years")
+                _log_memory(
+                    f, "I'm getting older now, but I still feel young at heart."
+                )
         for a, b, rel in all_relationship_pairs(fish):
             if rel.score >= RELATIONSHIP_FRIEND_THRESHOLD:
                 _unlock_achievement("first_friend")
@@ -1888,12 +2529,41 @@ def main() -> None:
                     _log_memory(b, f"I became rivals with {a.display_name}.")
                 relationship_tier_seen[key] = tier
 
+    def _check_natural_deaths() -> None:
+        # Once a day, per Elder fish -- see constants.NATURAL_DEATH_CHANCE_PER_DAY.
+        # Same remove/log/clear/toast shape as _sell_fish/_on_eat_fish/the
+        # starvation-death loop, just with its own calm cause line rather
+        # than the "sold"/"eaten"/"starved" toasts those use.
+        dying = [
+            f
+            for f in fish
+            if f.growth_stage == "Elder"
+            and random.random() < NATURAL_DEATH_CHANCE_PER_DAY
+        ]
+        for f in dying:
+            fish.remove(f)
+            # Not necessarily in app.widgets right now -- e.g. away in the
+            # Forest, or mid-travel there -- so check both persistent
+            # scene lists rather than assuming which one currently holds it.
+            if f in aquarium_widgets:
+                aquarium_widgets.remove(f)
+            if f in forest_widgets:
+                forest_widgets.remove(f)
+            _log_departure(f, cause="{name} passed peacefully in old age.")
+            clear_relationships(f, fish)
+            app.toast(
+                f"{f.display_name} passed peacefully in old age.",
+                level="info",
+                icon="🧓",
+            )
+
     def _daily_tick():
         if paused["value"]:
             return
         day_count["n"] += 1
         decay_relationships(fish)
         _check_milestone_achievements()
+        _check_natural_deaths()
         _try_breeding()
         _maybe_trigger_random_event()
         attractiveness = compute_attractiveness(fish, decorations, foods)
@@ -1940,6 +2610,13 @@ def main() -> None:
         # of which one is used.
         while app._overlays:
             app.close_overlay()
+        if in_forest["value"]:
+            # Ctrl+C reaches here even from inside the Forest (a global key
+            # binding, not tied to which scene is currently shown) -- back
+            # to the aquarium's own widget list first, so New Aquarium/Load
+            # right after this don't add the fresh tank's fish/decorations
+            # into the Forest scene by mistake.
+            _leave_forest()
         paused["value"] = True
         # The menu is the only overlay open at this point, so closing
         # "the topmost" (no widget arg needed) always means this one.

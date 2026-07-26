@@ -25,6 +25,7 @@ from .constants import (
     GREEDY_SPEED_MULT,
     GROWTH_STAGES,
     HEART_RADIUS,
+    HIDE_DURATION_SECONDS,
     HOME_ARRIVE_MARGIN,
     HOME_STEER_RATE,
     IDLE_DAMPING,
@@ -34,6 +35,7 @@ from .constants import (
     BABY_RIGHT,
     COLD_SPEED_MULT,
     COLD_TEMP_THRESHOLD,
+    ELDER_SPEED_MULT,
     EXPLORER_TURN_DIV,
     LAZY_TURN_MULT,
     MAX_SPEED,
@@ -84,7 +86,8 @@ from .steering import (
     steer_away_from,
     steer_toward_food,
 )
-from .styles import HEART_STYLE, MUTED
+from .styles import HEART_STYLE, MUTED, WOOD_STYLE
+from .tank_objects import Wood
 
 
 class Fish(Widget):
@@ -109,7 +112,12 @@ class Fish(Widget):
         paused=None,
         favorite_foods=(),
     ):
-        super().__init__(round(x), round(y), Style(fg=color), name="Fish")
+        super().__init__(round(x), round(y), Style(fg=color))
+        # Set before anything below that can read .age_days/.growth_stage --
+        # _effective_speed() (called a few lines down, to seed initial
+        # velocity) now checks growth_stage for ELDER_SPEED_MULT, so
+        # birth_time has to exist first.
+        self.birth_time = time.monotonic()
         self.fx, self.fy = float(x), float(y)
         self.bounds = bounds
         self.foods = foods
@@ -201,6 +209,19 @@ class Fish(Widget):
         # _check_shark_scares() against re-firing every tick for as long as
         # the scare lingers, only on the rising edge of a fresh approach.
         self._shark_scare_active = False
+        # Set by aquarium.py's _check_shark_scares() when a nearby container
+        # (capacity to spare) is available at the moment of a fresh scare --
+        # the *target* to flee to, and (once close enough) the container
+        # actually hidden inside, mirroring sleeping_in's own overloaded
+        # "heading toward or already inside" meaning. `_entered` (already
+        # used for the sleeping case) does double duty as the "invisible and
+        # safe from predation" flag for hiding too, since the two states
+        # never overlap (an asleep fish already sleeps through a shark scare
+        # -- see _check_shark_scares()). `_hide_until` is set once it
+        # actually arrives (not when it starts fleeing), and read at the top
+        # of draw() to release it after HIDE_DURATION_SECONDS.
+        self._hiding_in = None
+        self._hide_until = None
         # Nightmare reaction (see aquarium.py's _process_nightmares()), a
         # two-phase timer: _nightmare_wake_at is when Phase 1 (the scare --
         # 😨, still in the same bed) fires; _nightmare_relocate_at is when
@@ -217,7 +238,26 @@ class Fish(Widget):
         self._just_scared_until = None
         self._nightmare_comfort_until = None
         self._seeking_friend_after_nightmare = False
-        self.birth_time = time.monotonic()
+        # Exploration Update, Slice 1 (see aquarium.py's _check_foraging()):
+        # which biome this fish is actually in right now -- "aquarium" or
+        # "forest". `_travel_until`/`_travel_target` are a real transit
+        # timer (mirrors the nightmare reaction's own two-phase timers):
+        # while `_travel_until` is set, this fish is mid-trip and invisible
+        # in *both* scenes (same "gone from view" precedent as an
+        # already-housed fish), and once time catches up to it, `biome`
+        # becomes `_travel_target` and both clear. `carrying` holds "Wood"
+        # once foraged, cleared on delivery back home -- a plain string,
+        # not a class, since only one material exists yet.
+        self.biome = "aquarium"
+        self._travel_until = None
+        self._travel_target = None
+        self.carrying = None
+        # Set on Forest arrival, cleared on departure -- gates how soon a
+        # fish is allowed to roll for a successful forage (see
+        # FOREST_MIN_DWELL_SECONDS) so it's reliably visible in the scene
+        # for a beat rather than potentially foraging on the very next
+        # per-second check after showing up.
+        self._forest_arrived_at = None
         if self.is_predator:
             # A predator is never bred and never a starter (both exclude
             # predators -- see STARTER_SPECIES/find_breeding_pairs()), so
@@ -225,7 +265,11 @@ class Fish(Widget):
             # Buying one for $500 to watch it show up as a generic "o>"
             # baby blob undercuts the whole point -- it starts already
             # Adult: full glyph, full hunting speed, hunting immediately.
-            adult_age_days = GROWTH_STAGES[-1][1]
+            # Looked up by name, not GROWTH_STAGES[-1] -- Elder is the real
+            # last stage now, and a brand-new Shark must never start there.
+            adult_age_days = next(
+                min_age for name, min_age, _mult in GROWTH_STAGES if name == "Adult"
+            )
             self.birth_time -= AGE_SECONDS_PER_DAY * (adult_age_days + 0.5)
         self._last = time.monotonic()
         self._next_turn = self._last + random.uniform(MIN_TURN_DELAY, MAX_TURN_DELAY)
@@ -278,6 +322,8 @@ class Fish(Widget):
         # Night no longer lives here -- a sleeping fish is a hard stop
         # (see draw()), not just slower, so there's nothing left to blend.
         mult = LAZY_SPEED_MULT if self.personality == "Lazy" else 1.0
+        if self.growth_stage == "Elder":
+            mult *= ELDER_SPEED_MULT  # measurably slower with age
         if self.environment is not None:
             temperature = self.environment.get("temperature")
             if temperature is not None and temperature < COLD_TEMP_THRESHOLD:
@@ -289,8 +335,16 @@ class Fish(Widget):
         return self.foods[i] if i is not None else None
 
     def _nearest_prey(self):
-        # Sharks hunt ordinary fish, never each other.
-        prey = [f for f in self.fish_list if f is not self and not f.is_predator]
+        # Sharks hunt ordinary fish, never each other -- and never one
+        # that's already invisible/safe, tucked inside a container (asleep
+        # for the night via sleeping_in, or hiding from this very Shark via
+        # _hiding_in). Both cases set _entered, so this one check covers
+        # either reason a fish can't physically be reached right now.
+        prey = [
+            f
+            for f in self.fish_list
+            if f is not self and not f.is_predator and not f._entered
+        ]
         i = nearest_index(self.fx, self.fy, [(f.fx, f.fy) for f in prey])
         return prey[i] if i is not None else None
 
@@ -302,6 +356,20 @@ class Fish(Widget):
         # pick, and never claims/occupies the spot (no sleeping_in, no
         # invisibility) so it can't collide with that night-time bookkeeping.
         containers = [d for d in self.decorations if d.is_container]
+        i = nearest_index(self.fx, self.fy, [(d.fx, d.fy) for d in containers])
+        return containers[i] if i is not None else None
+
+    def _nearest_container_with_room(self):
+        # Shark-hiding (see aquarium.py's _check_shark_scares() and draw()'s
+        # _hiding_in branch) -- unlike _nearest_container()'s storm-huddle,
+        # this one actually claims the spot, so capacity has to be checked
+        # up front (_home_occupancy() counts sleepers and hiders together
+        # against the same pool).
+        containers = [
+            d
+            for d in self.decorations
+            if d.is_container and self._home_occupancy(d) < d.capacity
+        ]
         i = nearest_index(self.fx, self.fy, [(d.fx, d.fy) for d in containers])
         return containers[i] if i is not None else None
 
@@ -339,8 +407,14 @@ class Fish(Widget):
         ]
 
     def _home_occupancy(self, decoration) -> int:
+        # Sleepers and hiders share one capacity pool per container -- a
+        # Rock already holding 2 sleepers for the night can't also cram in
+        # 2 more fish hiding from a Shark.
         return sum(
-            1 for f in self.fish_list if f is not self and f.sleeping_in is decoration
+            1
+            for f in self.fish_list
+            if f is not self
+            and (f.sleeping_in is decoration or f._hiding_in is decoration)
         )
 
     def _roommates_ready_to_leave(self) -> bool:
@@ -442,6 +516,21 @@ class Fish(Widget):
     def natural_height(self, scale) -> int:
         return 1
 
+    def _draw_carried_wood(self, canvas) -> None:
+        # A foraging fish visibly tows its find home -- the log sits at its
+        # tail (the side it's facing away from), so it reads as *carrying*
+        # wood rather than just idling next to a stray piece. Only a Forest
+        # forager ever carries (see aquarium.py's _check_foraging()), so
+        # this is a no-op for every tank fish.
+        if self.carrying != "Wood":
+            return
+        if self.vx >= 0:  # facing right -> tail (and the log) on the left
+            wood_x = self.abs_x - text_width(Wood.GLYPH)
+        else:  # facing left -> tail (and the log) on the right
+            wood_x = self.abs_x + text_width(self._glyph())
+        if wood_x >= 0:
+            canvas.write(wood_x, self.abs_y, Wood.GLYPH, WOOD_STYLE)
+
     def _mouse_point(self):
         if self.mouse_pos and self.mouse_pos.get("x") is not None:
             return (self.mouse_pos["x"], self.mouse_pos["y"])
@@ -459,7 +548,37 @@ class Fish(Widget):
             # stays invisible even while paused, same as normal.
             if not self._entered:
                 canvas.write(self.abs_x, self.abs_y, self._glyph(), self.style)
+                self._draw_carried_wood(canvas)
             return
+
+        if self._travel_until is not None:
+            # Mid-trip between biomes -- gone from view in both scenes,
+            # same "gone from view" precedent as an already-housed fish.
+            # The actual arrival/foraging/delivery logic is entirely
+            # timer-driven (see aquarium.py's _check_foraging(), on the
+            # per-second tick) rather than anything happening here, so the
+            # aquarium keeps running exactly the same whether or not this
+            # frame's draw() ever actually gets called for it.
+            return
+        if self.biome == "forest":
+            # None of the tank-scoped steering below applies -- self.foods/
+            # self.decorations/self.fish_list all refer to the *aquarium*,
+            # the wrong context for a fish physically in the Forest right
+            # now. Just draw it where it is; _check_foraging() handles
+            # everything else about its stay there.
+            canvas.write(self.abs_x, self.abs_y, self._glyph(), self.style)
+            self._draw_carried_wood(canvas)
+            return
+
+        if self._hide_until is not None and now >= self._hide_until:
+            # Safe to come back out -- reposition at the container's door,
+            # same as a fish leaving its claimed home for the night, and
+            # let a fresh Shark approach retrigger hiding later.
+            self.fx, self.fy = self._hiding_in.fx, self._hiding_in.fy
+            self._hiding_in = None
+            self._hide_until = None
+            self._entered = False
+            self._shark_scare_active = False
 
         speed = self._effective_speed()
         mouse_pos = self._mouse_point()
@@ -470,9 +589,16 @@ class Fish(Widget):
         # it wakes, rather than acting on a stale decision from before it
         # fell asleep). A fish hungry enough to actually be in danger stays
         # up instead -- sleeping through your own starvation isn't cozy,
-        # it's just a bug wearing a nightcap.
+        # it's just a bug wearing a nightcap. A Shark never qualifies at
+        # all, regardless of hunger or time of day -- the whole point of
+        # buying one is an ever-present threat, and a sleeping predator
+        # could otherwise claim a container alongside its own prey, bond
+        # with it (record_slept_together doesn't distinguish predators),
+        # and even get a nightmare of its own (see aquarium.py's
+        # _assign_dreams(), which excludes predators for the same reason).
         sleeping = (
-            self.environment is not None
+            not self.is_predator  # a Shark stays active -- and hunting -- all night
+            and self.environment is not None
             and (self.environment.get("phase") == "Night" or self._holding_asleep)
             and self.hunger <= SLEEP_HUNGER_THRESHOLD
         )
@@ -643,13 +769,39 @@ class Fish(Widget):
             # dramatic threat this fish is built to react to.
             threat_pos = mouse_pos if mouse_scare else rival_pos
 
-            # Per-frame priority: fleeing (fear) beats eating (hunger) beats
+            # Per-frame priority: hiding from a Shark (the biggest threat)
+            # beats fleeing (fear) beats eating (hunger) beats
             # personality-driven steering (affection/socializing toward the
             # cursor or the group) beats friend-following beats relaxing at the
             # favorite spot beats plain wandering -- exactly one of these blends
             # velocity per frame.
             seeking_food = False
-            if fleeing:
+            if self._hiding_in is not None:
+                # Set by aquarium.py's _check_shark_scares() -- a bigger
+                # threat than the mouse/rival flee below, so it preempts
+                # everything else including eating, exactly like fleeing
+                # already beats eating (see the priority-chain comment
+                # above). Mirrors sleeping_in's own steer-then-settle shape.
+                home = self._hiding_in
+                arrive_radius = home.radius + AVOID_MARGIN + HOME_ARRIVE_MARGIN
+                if math.hypot(self.fx - home.fx, self.fy - home.fy) > arrive_radius:
+                    blend = min(1.0, FLEE_STEER_RATE * dt)
+                    self.vx, self.vy, _ = steer_toward_food(
+                        self.vx,
+                        self.vy,
+                        self.fx,
+                        self.fy,
+                        (home.fx, home.fy),
+                        speed,
+                        blend,
+                    )
+                else:
+                    self.vx *= IDLE_DAMPING
+                    self.vy *= IDLE_DAMPING
+                    self._entered = True
+                    if self._hide_until is None:
+                        self._hide_until = now + HIDE_DURATION_SECONDS
+            elif fleeing:
                 # Only Shy's mouse-fear hides behind a decoration. A Rival
                 # never does: two mutual rivals both fleeing toward "my
                 # nearest decoration" can converge on the *same* spot if
@@ -720,6 +872,13 @@ class Fish(Widget):
                             self.foods.remove(target)
                             self.on_eat_food(target)
                         self.hunger, self.health = feed(self.hunger, self.health)
+                        # A special food (a dropped treat) reacts to whoever
+                        # actually ate it -- fired here, after feed(), so the
+                        # reaction sees the fed hunger/health. Plain food and
+                        # eaten prey have no such hook.
+                        on_eaten = getattr(target, "on_eaten", None)
+                        if on_eaten is not None:
+                            on_eaten(self)
                 elif self.environment is not None and self.environment.get("storm"):
                     # A live storm (see aquarium.py's _maybe_trigger_random_event()/
                     # _end_storm()) overrides personality-driven steering/friend-
@@ -824,7 +983,13 @@ class Fish(Widget):
                             SCHOOL_SEPARATION_DISTANCE,
                         )
 
-            if self.decorations and not seeking_food:
+            if self.decorations and not seeking_food and self._hiding_in is None:
+                # A fish heading into a container to hide from a Shark needs
+                # to actually reach/overlap it (unlike Shy's mouse-flee
+                # hide_pos above, which deliberately only hides *behind* one
+                # -- avoid_decorations() would otherwise shove it back out
+                # before it ever arrived, the same "stuck near the
+                # furniture" problem seeking_food already works around).
                 avoid_blend = min(1.0, AVOID_STEER_RATE * dt)
                 self.vx, self.vy = avoid_decorations(
                     self.vx,

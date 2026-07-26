@@ -46,7 +46,7 @@ class BubbleField(Widget):
 
     def __init__(self, bounds, enabled, paused=lambda: False):
         x0, y0, x1, y1 = bounds
-        super().__init__(0, 0, BUBBLE_STYLE, name="Bubbles")
+        super().__init__(0, 0, BUBBLE_STYLE)
         self.bounds = bounds
         self._enabled = enabled
         self._paused = paused

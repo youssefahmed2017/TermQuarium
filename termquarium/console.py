@@ -85,6 +85,10 @@ def build_console_commands(
     buy_treat,
     add_decoration,
     refresh_stats,
+    set_day_phase,
+    spawn_food,
+    give_nightmare,
+    give_dream,
 ) -> dict:
     """The command registry, closing over the same real state/mutators the
     Shop/Inspector already use (see aquarium.py's main()) -- every command
@@ -201,6 +205,65 @@ def build_console_commands(
             )
         raise ConsoleError(f"Unknown item: {item_name!r}.")
 
+    def cmd_set_time(args, kwargs):
+        phase = kwargs.get("phase", args[0] if args else None)
+        if phase is None:
+            raise ConsoleError('Usage: set_time("day" | "morning" | "night")')
+        try:
+            label = set_day_phase(str(phase))
+        except ValueError as error:
+            raise ConsoleError(str(error))
+        return f"Set the time to {label}."
+
+    def cmd_spawn(args, kwargs):
+        kind = kwargs.get("item", args[0] if args else None)
+        if kind is None:
+            raise ConsoleError('Usage: spawn(item="Pizza", amount=1)')
+        amount = kwargs.get("amount", args[1] if len(args) > 1 else 1)
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount < 1:
+            raise ConsoleError("amount must be a positive whole number.")
+        amount = min(amount, 50)  # a fat-fingered amount=99999 stays harmless
+        try:
+            count, label = spawn_food(str(kind), amount)
+        except ValueError as error:
+            raise ConsoleError(str(error))
+        return f"Dropped {count} {label} into the tank."
+
+    def cmd_give_nightmare(args, kwargs):
+        name = kwargs.get("fish_name", args[0] if args else None)
+        if name is None:
+            raise ConsoleError(
+                "Usage: give_nightmare(fish_name=\"Steve\", "
+                'variant="ice" (optional), scare=True (optional))'
+            )
+        variant = kwargs.get("variant", args[1] if len(args) > 1 else None)
+        scare = kwargs.get("scare", args[2] if len(args) > 2 else True)
+        target = _find_fish(str(name))
+        try:
+            give_nightmare(
+                target, str(variant) if variant is not None else None, bool(scare)
+            )
+        except ValueError as error:
+            raise ConsoleError(str(error))
+        if scare:
+            return f"Gave {target.display_name} a nightmare."
+        return (
+            f"Gave {target.display_name} a lingering nightmare "
+            "(watch it while it sleeps)."
+        )
+
+    def cmd_give_dream(args, kwargs):
+        name = kwargs.get("fish_name", args[0] if args else None)
+        if name is None:
+            raise ConsoleError('Usage: give_dream(fish_name="Alex", category="happy")')
+        category = kwargs.get("category", args[1] if len(args) > 1 else None)
+        target = _find_fish(str(name))
+        try:
+            title = give_dream(target, str(category) if category is not None else None)
+        except ValueError as error:
+            raise ConsoleError(str(error))
+        return f"Gave {target.display_name} a dream about {title}."
+
     def cmd_help(_args, _kwargs):
         return "\n".join(f"{name}: {cmd.usage}" for name, cmd in commands.items())
 
@@ -232,6 +295,29 @@ def build_console_commands(
             "-- still costs money, just like the real Shop",
             cmd_buy,
         ),
+        "set_time": Command(
+            'set_time(phase: "day", "morning", or "night") -- jumps the '
+            "day/night clock to that time of day",
+            cmd_set_time,
+        ),
+        "spawn": Command(
+            'spawn(item: a special food like "Pizza", amount: how many '
+            "(optional, default 1)) -- drops it in the tank at your mouse for "
+            "fish to eat, free (unlike the Shop)",
+            cmd_spawn,
+        ),
+        "give_nightmare": Command(
+            "give_nightmare(fish_name: the fish to spook, variant: which bad "
+            'dream, e.g. "ice" (optional; random if omitted), scare: True by '
+            "default -- pass False to let the bad dream linger so you can watch "
+            "it instead of it waking the fish) -- a forced bad dream",
+            cmd_give_nightmare,
+        ),
+        "give_dream": Command(
+            "give_dream(fish_name: the fish, category: happy/food/friendship/"
+            "home/fantasy (optional)) -- gives it a nice dream to view",
+            cmd_give_dream,
+        ),
     }
     return commands
 
@@ -256,7 +342,7 @@ _WELCOME = (
     "Type help to see the available commands.",
     "",
     "Getting started:",
-    '  spawn_fish(species="Goldfish", name="Steven")',
+    '  spawn_fish(species="Goldfish")',
 )
 
 
@@ -273,9 +359,7 @@ class CheatConsole(Widget):
     focusable = True
 
     def __init__(self, on_run, *, width: int = _WIDTH, style=None):
-        super().__init__(
-            0, 0, style or Style(fg="white", bg="black"), name="Cheat Console"
-        )
+        super().__init__(0, 0, style or Style(fg="white", bg="black"))
         self.on_run = on_run
         self.width = max(20, width)
         self.buffer = ""

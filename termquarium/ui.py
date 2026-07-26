@@ -280,3 +280,84 @@ def build_pause_menu(
         box.add(Button(2, 13, "Achievements").on_click(lambda _w: on_achievements()))
     box.add(Button(2, 16, "Quit").on_click(lambda _w: on_quit()))
     return box
+
+
+_TREE_CANOPY_TOP = "   /\\   "  # 8-char tileable unit -- kept plain ASCII
+_TREE_CANOPY_MID = "  /  \\  "  # (not emoji) so Style colors actually apply,
+_TREE_TRUNK = "   ||   "  # same convention as PLANT_ART/ROCK_ART/CASTLE_ART.
+
+
+def _tile(unit: str, width: int) -> str:
+    reps = width // len(unit) + 2
+    return (unit * reps)[:width]
+
+
+def build_forest_scene(
+    app, on_leave, paused=lambda: False
+) -> tuple[list, Label, tuple[float, float, float, float]]:
+    """The Forest biome's own full-screen scene (Exploration Update Slice 1)
+    -- the *static* part only (title, a money-readout label, background
+    scenery, the Leave button), built once at boot. The live Fish/Wood
+    objects currently in this biome are appended/removed straight onto
+    this same persistent list over time by aquarium.py's _check_foraging()
+    (which fish/wood currently exist changes on its own timers, regardless
+    of whether this scene happens to be the one currently shown -- see
+    constants.py's Exploration Update comment), so nothing here needs
+    rebuilding just to reflect that.
+
+    Returns `(widgets, stats_label, bounds)` -- the caller keeps the label
+    reference to refresh its money readout each time the scene is entered
+    (nothing in the Forest changes it while shown, so a live per-tick
+    refresh isn't needed the way the tank's own stats label has one).
+    `bounds` (x0, y0, x1, y1) is where fish/wood should be positioned --
+    sized from the *actual* terminal (app.cols/app.rows), the same way the
+    tank's own `bounds` is derived in aquarium.py, rather than a fixed
+    constant a small terminal could clip.
+
+    This whole scene is meant to be swapped wholesale into `app.widgets`
+    (see aquarium.py's `_enter_forest()`) -- deliberately NOT a modal/
+    overlay. Clicking a fish here still opens the same Fish Inspector as
+    in the tank (the Forest isn't read-only). A `LeafField` (ambient
+    falling leaves, mirrors the tank's own `BubbleField`) is included in
+    the static scenery -- `paused` is the same zero-arg-callable shared-
+    mutable pattern the tank's Pause menu already uses."""
+    from .constants import FOREST_HEIGHT, FOREST_WIDTH
+    from .leaves import LeafField
+
+    forest_w = min(FOREST_WIDTH, max(20, app.cols - 6))
+    forest_h = min(FOREST_HEIGHT, max(10, app.rows - 8))
+
+    stats_label = Label(2, 1, "", Style(fg="bright_white"))
+    widgets: list = [
+        Label(
+            2,
+            0,
+            "The Forest -- click a fish to inspect it, or Leave to go back",
+            Style(fg="bright_cyan", styles=["bold"]),
+        ),
+        stats_label,
+    ]
+    canopy_top_y, canopy_mid_y, trunk_y = 3, 4, 5
+    ground_y = forest_h - 3
+    leave_y = forest_h - 1
+    widgets.append(
+        Label(
+            2, canopy_top_y, _tile(_TREE_CANOPY_TOP, forest_w), Style(fg="bright_green")
+        )
+    )
+    widgets.append(
+        Label(2, canopy_mid_y, _tile(_TREE_CANOPY_MID, forest_w), Style(fg="green"))
+    )
+    widgets.append(Label(2, trunk_y, _tile(_TREE_TRUNK, forest_w), Style(fg="yellow")))
+    widgets.append(Label(2, ground_y, "_" * forest_w, Style(fg="green")))
+    widgets.append(
+        LeafField(
+            (2.0, float(canopy_top_y), float(2 + forest_w), float(ground_y)), paused
+        )
+    )
+    widgets.append(Button(2, leave_y, "Leave Forest").on_click(lambda _w: on_leave()))
+
+    fy_low = float(trunk_y + 1)
+    fy_high = max(fy_low + 1.0, float(ground_y - 1))
+    bounds = (4.0, fy_low, forest_w - 4.0, fy_high)
+    return widgets, stats_label, bounds

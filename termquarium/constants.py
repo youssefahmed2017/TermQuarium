@@ -2,6 +2,13 @@
 
 from collections import namedtuple
 
+# The installed game's release version. Baked into the build (PyInstaller
+# freezes this source), so `update.py` reads it as the "local version" to
+# compare against the published manifest -- see termquarium/updater.py.
+# Keep this in step with MyAppVersion in TermQuarium.iss and the "version"
+# field published in website/version.json.
+GAME_VERSION = "1.4.0"
+
 # A single tank-level toast is shown when one or more fish cross this level.
 # It is intentionally below starvation (100) so the player has time to act.
 HUNGER_WARNING_THRESHOLD = 50.0
@@ -79,13 +86,23 @@ AGE_SECONDS_PER_DAY = (
 # (stage name, minimum age_days to reach it, sell-value multiplier at that
 # stage). A Baby doesn't get its species' real glyph yet -- see BABY_RIGHT/
 # BABY_LEFT below -- so growing up is something you can actually *see*, not
-# just a number in the Inspector.
+# just a number in the Inspector. Elder is the last stage -- see fish.py's
+# ELDER_SPEED_MULT usage and aquarium.py's natural-death check
+# (_check_natural_deaths()); worth a bit less than Adult, not worthless.
 GROWTH_STAGES = (
     ("Baby", 0.0, 0.25),
     ("Juvenile", 1.0, 0.6),
     ("Adult", 3.0, 1.0),
+    ("Elder", 10.0, 0.8),
 )
 BABY_RIGHT, BABY_LEFT = "o>", "<o"
+
+# An Elder fish is measurably slower (stacks with Lazy/cold exactly like
+# every other _effective_speed() multiplier). NATURAL_DEATH_CHANCE_PER_DAY
+# is checked once per day, per Elder fish -- same rarity as a nightmare
+# (constants.DREAM_NIGHTMARE_CHANCE), "notice-worthy, not routine".
+ELDER_SPEED_MULT = 0.7
+NATURAL_DEATH_CHANCE_PER_DAY = 0.04
 
 MIN_SPEED = 2.5  # cells/second
 MAX_SPEED = 6.0
@@ -281,6 +298,11 @@ PUSHED_FROM_HOME_SCORE = -6.0  # negative -- forced proximity sours an already-b
 # save (record_saved_from_shark) instead of a lonely near-miss.
 SHARK_SCARE_RADIUS = 5.0
 SHARK_RESCUE_RADIUS = 6.0
+# How long a fish that fled into a container to escape a Shark (see
+# Fish._hiding_in/_hide_until, aquarium.py's _check_shark_scares()) stays
+# tucked away -- invisible and safe from predation, same as sleeping in a
+# container overnight -- before it re-emerges on its own.
+HIDE_DURATION_SECONDS = 10.0
 
 # Personality reactions to interactions (Step 6): Lazy barely reacts either
 # way -- matching its low-effort theme everywhere else in this file --
@@ -435,6 +457,9 @@ ACHIEVEMENTS = [
     ),
     Achievement("one_week_in", "📅", "One Week In", "Your aquarium reached Day 7."),
     Achievement("backed_up", "☁️", "Backed Up", "Set up Cloud Saves."),
+    Achievement(
+        "golden_years", "🧓", "Golden Years", "A fish reached its Elder years."
+    ),
 ]
 
 # Random events: one roll per day (see aquarium.py's
@@ -532,3 +557,90 @@ SCHOOL_SEPARATION_WEIGHT = 1.2
 SCHOOL_SEPARATION_DISTANCE = (
     1.5  # cells -- push apart once a schoolmate gets this close
 )
+
+# Exploration Update, Slice 1: biomes. The Forest is a one-time, whole-tank
+# unlock (state["forest_unlocked"]) -- once bought, the player can enter it
+# as often as they like (see aquarium.py's _enter_forest()/_leave_forest(),
+# a full-screen scene swap, not a modal), independent of whether any fish
+# currently happens to be there. Fish decide on their own to forage there
+# once hungry -- see Fish.biome/_travel_until/carrying and aquarium.py's
+# _check_foraging(), which runs on the same per-second tick regardless of
+# which scene is currently shown, so the aquarium (hunger, day/night,
+# achievements, dreams, ...) never actually pauses while the player is
+# looking at the Forest instead -- only a fish's own visual position does,
+# same as an already-housed fish being invisible from the tank view.
+FOREST_UNLOCK_PRICE = 700
+# Real transit time (not an instant teleport) -- long enough to read as a
+# trip, short enough not to feel like a chore.
+FOREST_TRAVEL_SECONDS = 8.0
+# Rolled once per second per eligible fish once hunger crosses
+# HUNGER_WARNING_THRESHOLD -- noticeable within the usual window hunger
+# sits above that line, never instant the moment it crosses.
+FOREST_TRAVEL_CHANCE_PER_CHECK = 0.05
+# Rolled once per second per fish already in the Forest with nothing to
+# carry -- faster than the travel-decision roll above, so a fish doesn't
+# idle there indefinitely once it's already made the trip.
+FOREST_FORAGE_CHANCE_PER_CHECK = 0.15
+# A fish can't roll for a successful forage until it's been standing in
+# the Forest at least this long -- otherwise FOREST_FORAGE_CHANCE_PER_CHECK
+# could succeed on the very first per-second check after arrival, making
+# it easy for a player who just clicked "Enter Forest" to never actually
+# see the fish there before it's already heading home again.
+FOREST_MIN_DWELL_SECONDS = 4.0
+# Once a fish has found its wood it lingers this long holding it before
+# heading home (see _check_foraging() step 3b) -- so a foraging fish is
+# actually *seen* in the Forest with its find rather than vanishing the
+# instant it grabs one, and (the point of forage-danger, see
+# TIGER_SHARK_* below) is catchable with a log to drop.
+FOREST_CARRY_LINGER_SECONDS = 3.0
+WOOD_SELL_PRICE = 15
+WOOD_SPAWN_CHANCE_PER_CHECK = 0.1  # per second, while under WOOD_MAX_COUNT
+WOOD_MAX_COUNT = 5
+# Upper bound on the Forest scene's own coordinate space -- the scene is
+# actually sized from the live terminal (see ui.py's build_forest_scene(),
+# mirroring how the tank's own bounds are derived from app.cols/app.rows),
+# so a smaller terminal clamps down from these rather than a fish ever
+# being positioned off-screen.
+FOREST_WIDTH = 70
+FOREST_HEIGHT = 16
+
+# Forest Phase 2 -- personality-flavored forage decisions (see aquarium.py's
+# _check_foraging() step 1). Shy never forages on its own (consistent with
+# Shy already being the personality that avoids things elsewhere -- it
+# hides from the mouse, weighs shelter over company at night); Greedy/
+# Explorer are eager, so FOREST_TRAVEL_CHANCE_PER_CHECK is boosted for them
+# the same way GREEDY_SPEED_MULT/GREEDY_RATE_MULT already boost other
+# Greedy behavior. FOREST_FRIEND_JOIN_CHANCE is a separate, additional
+# roll: a Friendly fish whose Friend is already heading to/in the Forest
+# can join regardless of its own hunger ("Steve's going, I'll help").
+FOREST_SHY_OPT_OUT = True
+FOREST_GREEDY_CHANCE_MULT = 3.0
+FOREST_EXPLORER_CHANCE_MULT = 2.0
+FOREST_FRIEND_JOIN_CHANCE = 0.2
+
+# Ambient falling leaves in the Forest scene (see leaves.py's LeafField) --
+# same capped-count/randomized-interval shape as the tank's own BUBBLE_*
+# ambient particles, just falling instead of rising.
+FOREST_LEAF_SPAWN_INTERVAL = (0.5, 1.5)  # seconds between new leaves
+FOREST_LEAF_FALL_SPEED_RANGE = (0.6, 1.4)  # cells/second, falling
+FOREST_LEAF_DRIFT_RANGE = (-0.4, 0.4)  # cells/second, horizontal sway
+FOREST_LEAF_MAX_COUNT = 12
+FOREST_LEAF_GLYPHS = (",", "'", "`", ".")
+
+# Danger while foraging (Exploration Update vision) -- a Tiger Shark can
+# prowl into the Forest while fish are there (see aquarium.py's
+# _check_forest_danger(), on the same per-second tick as _check_foraging()).
+# Unlike the tank's own Shark it never eats: it just sends every foraging
+# fish fleeing home (dropping any Wood it was carrying -- "DROP THE LOG!").
+# Everyone survives; the intended "...maybe I should buy food" is the
+# player's own takeaway, never spelled out by the game.
+#
+# APPEAR_CHANCE is rolled once per second, only while at least one fish is
+# actually in the Forest (it never prowls an empty forest) and no shark is
+# already present -- moderate, so foraging stays mostly safe and the event
+# reads as an occasional scare rather than a tax on every trip. STAY is how
+# long the prowler lingers before leaving; SPEED is how fast it swims across
+# (cells/second) -- fast enough to read as a menacing dash.
+TIGER_SHARK_APPEAR_CHANCE_PER_CHECK = 0.08
+TIGER_SHARK_STAY_SECONDS = 6.0
+TIGER_SHARK_SPEED = 11.0

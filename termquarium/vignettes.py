@@ -21,7 +21,7 @@ class MorningVignette(Widget):
     fires -- see choose_morning_vignette()'s docstring for why."""
 
     def __init__(self, x, y, glyph_a, glyph_b, style, wakes: bool = True):
-        super().__init__(round(x), round(y), style, name="Morning Vignette")
+        super().__init__(round(x), round(y), style)
         self.glyph_a = glyph_a
         self.glyph_b = glyph_b
         self.wakes = wakes

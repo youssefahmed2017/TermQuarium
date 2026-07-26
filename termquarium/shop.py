@@ -7,12 +7,15 @@ from .constants import (
     DECORATION_SHOP_ITEMS,
     FOOD_PACK_PRICE,
     FOOD_PACK_SIZE,
+    FOREST_UNLOCK_PRICE,
     SHOP_ITEMS,
     TREAT_SHOP_ITEMS,
 )
 
 
-def build_shop(app, state, buy_fish, buy_food, buy_decoration, buy_treat) -> Box:
+def build_shop(
+    app, state, buy_fish, buy_food, buy_decoration, buy_treat, unlock_forest
+) -> Box:
     box = Box(0, 0, "480x440", title="Fish Shop", border="rounded", style=app.style)
     money_label = Label(2, 1, "", Style(fg="bright_white", styles=["bold"]))
     box.add(money_label)
@@ -93,6 +96,18 @@ def build_shop(app, state, buy_fish, buy_food, buy_decoration, buy_treat) -> Box
         box.add(
             Button(44, row, "Buy").on_click(
                 lambda _w, item=item: purchase(item.price, lambda: buy_treat(item))
+            )
+        )
+        row += 2
+    if not state.get("forest_unlocked"):
+        # A one-time, whole-tank unlock (Exploration Update Slice 1) --
+        # this row simply disappears once bought, since there's nothing
+        # left to buy here again. Uses the exact same purchase() gate as
+        # everything else in this Shop.
+        box.add(Label(2, row, "Unlock Forest (one-time)", Style(fg="bright_green")))
+        box.add(
+            Button(32, row, "Buy").on_click(
+                lambda _w: purchase(FOREST_UNLOCK_PRICE, unlock_forest)
             )
         )
         row += 2
