@@ -295,6 +295,16 @@ class Fish(Widget):
         # actually happened are different things, and the whole point here is
         # letting them diverge -- the fish forgets, the player doesn't have to.
         self.full_memory_log: list[str] = []
+        # Set once at birth (aquarium.py's _try_breeding) to the two parents'
+        # display_names at that moment, and never touched again -- a "blood
+        # bond" that must outlive either parent (sold, starved, eaten) or a
+        # save/load round-trip, so it's a plain name snapshot rather than a
+        # live Fish reference, the same reason dreams.py re-derives a departed
+        # friend's name from memory_log text instead of holding a pointer to
+        # it. None for any fish not born in-tank (shop-bought, or a save from
+        # before this existed). aquarium.py's _find_living_parent() resolves
+        # this back to a live Fish, when one still exists.
+        self.parent_names: tuple[str, str] | None = None
         # True while this (non-predator) fish is currently within
         # SHARK_SCARE_RADIUS of a Shark -- guards aquarium.py's
         # _check_shark_scares() against re-firing every tick for as long as
@@ -326,6 +336,15 @@ class Fish(Widget):
         # knows when it's arrived.
         self._nightmare_wake_at = None
         self._nightmare_relocate_at = None
+        # Set by aquarium.py's _trigger_nightmare_relocation() while actively
+        # relocating after a nightmare -- a living parent if one exists
+        # (blood bond, no Friend-threshold needed), else the ordinary best-
+        # bond Friend. A live Fish pointer, not a permanent one: cleared the
+        # moment seeking ends, same lifetime as _seeking_friend_after_nightmare
+        # below, and never saved/restored. None means "use self.friend as
+        # normal," so every night this stays untouched, floor-settle behaves
+        # exactly as it always has.
+        self._nightmare_seek_target = None
         self._just_scared_until = None
         self._nightmare_comfort_until = None
         self._seeking_friend_after_nightmare = False
@@ -804,9 +823,15 @@ class Fish(Widget):
                 # far apart as the tank allows, otherwise just settle
                 # wherever night caught it.
                 settle_blend = min(1.0, SLEEP_STEER_RATE * dt)
-                if self.friend is not None:
+                # A nightmare-seek target (a living parent, or the ordinary
+                # Friend once no parent's left -- see
+                # _trigger_nightmare_relocation()) always wins over the plain
+                # Friend read below; outside a nightmare it's always None,
+                # so ordinary nights are completely unaffected.
+                seek_toward = self._nightmare_seek_target or self.friend
+                if seek_toward is not None:
                     close_enough = (
-                        math.hypot(self.fx - self.friend.fx, self.fy - self.friend.fy)
+                        math.hypot(self.fx - seek_toward.fx, self.fy - seek_toward.fy)
                         <= SLEEP_CLOSE_DISTANCE
                     )
                     if close_enough:
@@ -818,7 +843,7 @@ class Fish(Widget):
                             self.vy,
                             self.fx,
                             self.fy,
-                            (self.friend.fx, self.friend.fy),
+                            (seek_toward.fx, seek_toward.fy),
                             speed,
                             settle_blend,
                         )
@@ -885,6 +910,7 @@ class Fish(Widget):
             self._just_scared_until = None
             self._nightmare_comfort_until = None
             self._seeking_friend_after_nightmare = False
+            self._nightmare_seek_target = None
             if now >= self._next_turn:
                 lo, hi = MIN_TURN_DELAY, MAX_TURN_DELAY
                 turn_speed = speed

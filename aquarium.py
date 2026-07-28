@@ -992,6 +992,7 @@ def main() -> None:
                     "is_sleepy": f.is_sleepy,
                     "memory_log": list(f.memory_log),
                     "full_memory_log": list(f.full_memory_log),
+                    "parent_names": list(f.parent_names) if f.parent_names else None,
                     "age_seconds": max(0.0, time.monotonic() - f.birth_time),
                     "favorite": decoration_index.get(id(f.favorite_decoration)),
                 }
@@ -1121,6 +1122,8 @@ def main() -> None:
             ):
                 if attr in saved:
                     setattr(f, attr, saved[attr])
+            if saved.get("parent_names"):
+                f.parent_names = tuple(saved["parent_names"])
             if "full_memory_log" not in saved:
                 # A save from before "See All History" existed -- there's no
                 # uncapped archive to restore, so seed it from whatever the
@@ -2427,6 +2430,21 @@ def main() -> None:
                     ),
                 )
 
+    def _find_living_parent(f: Fish) -> Fish | None:
+        # Resolves f.parent_names (a name snapshot frozen at birth, see
+        # fish.py) back to a live Fish still in the tank, or None if both
+        # parents are gone (sold/died) or f wasn't born in-tank at all.
+        # Matches by display_name, the same "search memory_log text" spirit
+        # dreams.py's _departed_friend_name() uses instead of a live pointer
+        # -- so a parent renamed since the birth is one edge case this
+        # doesn't chase, same tradeoff already accepted there.
+        if not f.parent_names:
+            return None
+        for other in fish:
+            if other is not f and other.display_name in f.parent_names:
+                return other
+        return None
+
     def _trigger_nightmare_scare(f: Fish) -> None:
         # Phase 1: the scare itself. The fish stays exactly where it is
         # (still tucked into its claimed home, if any) for
@@ -2449,11 +2467,15 @@ def main() -> None:
 
     def _trigger_nightmare_relocation(f: Fish) -> None:
         # Phase 2, NIGHTMARE_SCARE_FLASH_SECONDS after the scare: the
-        # actual early, solo wake and (if there's a Friend) the quiet
-        # relocation to sleep beside them. Reuses Fish.draw()'s existing
+        # actual early, solo wake and (if there's someone to seek out) the
+        # quiet relocation to sleep beside them. Reuses Fish.draw()'s existing
         # housing/floor-settle steering entirely unchanged -- setting
-        # sleeping_in (or leaving it None with a Friend present) is all
+        # sleeping_in (or leaving it None with a companion present) is all
         # that's needed; no new movement code.
+        # A living parent is always sought first, blood bond overriding the
+        # ordinary Friend-threshold relationship system entirely (see
+        # _find_living_parent()) -- only once no parent is left does this
+        # fall back to the ordinary best-bond Friend.
         f._nightmare_relocate_at = None
         old_home = f.sleeping_in
         if old_home is not None:
@@ -2461,17 +2483,18 @@ def main() -> None:
             f.sleeping_in = None
             f._entered = False
             f._awake_in_home = False
-        friend = f.friend
-        if friend is None:
+        companion = _find_living_parent(f) or f.friend
+        if companion is None:
             return  # simply settles back to sleep on its own, no relocation
-        friend_home = friend.sleeping_in
-        if friend_home is not None and len(occupants_of(friend_home, fish)) < (
-            friend_home.capacity
+        companion_home = companion.sleeping_in
+        if companion_home is not None and len(occupants_of(companion_home, fish)) < (
+            companion_home.capacity
         ):
-            f.sleeping_in = friend_home  # go straight there, room to spare
+            f.sleeping_in = companion_home  # go straight there, room to spare
         # else: leave sleeping_in None -- Fish.draw()'s own floor-settle
-        # logic already steers toward a Friend when unhoused, whether the
-        # friend is floor-sleeping or its container simply has no room left.
+        # logic steers toward this while unhoused (fish.py's
+        # _nightmare_seek_target, read ahead of the plain self.friend).
+        f._nightmare_seek_target = companion
         f._seeking_friend_after_nightmare = True
 
     def _process_nightmares() -> None:
@@ -2482,27 +2505,51 @@ def main() -> None:
             if f._nightmare_relocate_at is not None and now >= f._nightmare_relocate_at:
                 _trigger_nightmare_relocation(f)
             if f._seeking_friend_after_nightmare:
-                friend = f.friend
+                companion = f._nightmare_seek_target
                 arrived = f._entered or (
-                    friend is not None
+                    companion is not None
                     and f.sleeping_in is None
-                    and math.hypot(f.fx - friend.fx, f.fy - friend.fy)
+                    and math.hypot(f.fx - companion.fx, f.fy - companion.fy)
                     <= SLEEP_CLOSE_DISTANCE
                 )
                 if arrived:
                     f._seeking_friend_after_nightmare = False
+                    f._nightmare_seek_target = None
+                    if companion is None:
+                        # The target vanished mid-seek (sold/died) -- settles
+                        # quietly with nothing to log, same as never having
+                        # had anyone to seek out.
+                        continue
                     f._nightmare_comfort_until = now + NIGHTMARE_COMFORT_FLASH_SECONDS
-                    _log_memory(
-                        f,
-                        f"I quietly went to sleep beside {friend.display_name} "
-                        "after a bad dream.",
+                    is_parent = (
+                        f.parent_names is not None
+                        and companion is not None
+                        and companion.display_name in f.parent_names
                     )
-                    app.toast(
-                        f"{f.display_name} quietly went to sleep beside "
-                        f"{friend.display_name}.",
-                        level="info",
-                        icon="🥺",
-                    )
+                    if is_parent:
+                        _log_memory(f, f"I was scared. I found {companion.display_name}. 😭")
+                        _log_memory(
+                            companion,
+                            f"{f.display_name} came to me after a nightmare 🥺",
+                        )
+                        app.toast(
+                            f"{f.display_name} sought comfort from "
+                            f"{companion.display_name} after a nightmare.",
+                            level="info",
+                            icon="🥺",
+                        )
+                    else:
+                        _log_memory(
+                            f,
+                            f"I quietly went to sleep beside {companion.display_name} "
+                            "after a bad dream.",
+                        )
+                        app.toast(
+                            f"{f.display_name} quietly went to sleep beside "
+                            f"{companion.display_name}.",
+                            level="info",
+                            icon="🥺",
+                        )
 
     def _process_happiness() -> None:
         # The passive, per-second half of Update 1 -- everything here is a
@@ -2807,6 +2854,7 @@ def main() -> None:
                 paused=paused,
                 favorite_foods=species.favorite_foods,
             )
+            baby.parent_names = (parent_a.display_name, parent_b.display_name)
             fish.append(baby)
             app.add(baby)
             _wire_tooltip(baby)
