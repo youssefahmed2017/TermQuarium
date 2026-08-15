@@ -1,7 +1,7 @@
 {
-  "version": "1.7.0",
-  "url": "https://github.com/youssefahmed2017/TermQuarium/releases/download/v1.7.0/TermQuarium.exe",
-  "sha256": "a3a799387ae4769315ad9b733e05deaccdfa3bb9f83fe9ce1a5468f1448829d8",
+  "version": "1.7.1",
+  "url": "https://github.com/youssefahmed2017/TermQuarium/releases/download/v1.7.1/TermQuarium.exe",
+  "sha256": "cdcf8c3e2ee5b05ffe91f93b89a6a75b3b8722b978fbba974b37bf2fb880b999",
   "mandatory": false,
   "min_supported": "1.0.0",
   "notes": "See the changelog at https://termquarium.vercel.app/changelog"
