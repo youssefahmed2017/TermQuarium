@@ -383,6 +383,17 @@ class Fish(Widget):
         # a frozenset, same immutable-set convention as `traits`, so each
         # milestone line fires exactly once per fish even across save/load.
         self.reflections_logged: frozenset[int] = frozenset()
+        # Birthday System (ROADMAP.md): this fish's calendar.py day-of-year,
+        # set once at birth (aquarium.py's _add_fish/_try_breeding) from the
+        # aquarium's own day_count -- None until then, and for any fish
+        # loaded from a save that predates this system (backfilled on load
+        # instead, see _load_snapshot()). birthdays_logged mirrors
+        # reflections_logged's shape exactly, just keyed by "which birthday"
+        # (int(age_days // CALENDAR_YEAR_DAYS)) instead of a raw age
+        # threshold, so a birthday fires exactly once per fish per year even
+        # across save/load.
+        self.birth_day_of_year: int | None = None
+        self.birthdays_logged: frozenset[int] = frozenset()
         # Set once at birth (aquarium.py's _try_breeding) to the two parents'
         # display_names at that moment, and never touched again -- a "blood
         # bond" that must outlive either parent (sold, starved, eaten) or a
