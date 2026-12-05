@@ -1,6 +1,8 @@
 # 🐠 TermQuarium
 
-A cozy aquarium simulator that runs entirely in your terminal — built as a showcase/stress-test example for [cozy_tui](../../README.md). Every fish is its own independently-moving widget, decorations are real ASCII art, and the whole tank keeps living (day/night, hunger, friendships, sleep) whether you're clicking around or just watching.
+A cozy aquarium simulator that runs entirely in your terminal, built with [cozy_tui](https://github.com/youssefahmed2017/cozy_tui). Every fish is its own independently-moving widget, decorations are real ASCII art, and the whole tank keeps living (day/night, hunger, friendships, sleep) whether you're clicking around or just watching.
+
+The game's site is [termquarium.vercel.app](https://termquarium.vercel.app) — download, docs, and the changelog. Source is this repository: [`aquarium.py`](aquarium.py) and the [`termquarium`](termquarium) package live at the repo root.
 
 ```
   Money: $141   Food: 15   Fish: 6   🌙 Night, 21°C
@@ -17,15 +19,37 @@ A cozy aquarium simulator that runs entirely in your terminal — built as a sho
   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 ```
 
-## Running it
+## Install and run
+
+Python 3.10 or newer. From a clone of this repo:
 
 ```bash
-python examples/aquarium/aquarium.py
-# or
-cozy-tui run examples/aquarium/aquarium.py
+git clone https://github.com/youssefahmed2017/TermQuarium.git
+cd TermQuarium
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python -m pip install cozy-tui RestrictedPython
+python aquarium.py
 ```
 
-No extra dependencies beyond `cozy_tui` itself.
+`cozy-tui` is the terminal UI library (PyPI package `cozy-tui`). `RestrictedPython` is required to start the game: the Cheat Console compiles every typed line with it, and that import happens when `aquarium.py` loads. The same launch works through the library's runner:
+
+```bash
+cozy-tui run aquarium.py
+```
+
+Sound is optional. `python -m pip install miniaudio` plays ambience and sound effects when the machine has an audio device. Missing either one, the game stays silent and keeps running.
+
+`python update.py` is the dev-checkout launcher: it starts `aquarium.py` with the same interpreter. `python update.py --skip` starts the game and skips the update check.
+
+On Windows you can skip the source install and use the installer from the site, or the latest [TermQuarium-Setup.exe](https://github.com/youssefahmed2017/TermQuarium/releases/latest/download/TermQuarium-Setup.exe).
+
+The four ambience loops already live in `sounds/ambience/`. Regenerating them is a separate step and needs NumPy:
+
+```bash
+python -m pip install numpy
+python sounds/gen_ambience.py sounds/ambience
+```
 
 ## Controls
 
@@ -60,52 +84,52 @@ No extra dependencies beyond `cozy_tui` itself.
 - **Random Events** — about once every 8 days, something happens on its own: a stray fish wanders in and stays for free, a storm rolls through (a real live event now — every awake fish heads for the nearest container and huddles there until it passes), a few dollars turn up in the gravel, or a fish does a little spin for no reason.
 - **Dreams** — sleeping fish occasionally dream, shown as a 💭 next to their 😴 and clickable into a small looping animated scene. Personality leans which kind (Explorer → Fantasy, Greedy → Food, Shy → Home, Friendly → Friendship, Lazy/Playful → Happy) about 60% of the time; the rest is spread across the others. A fish's own memory shapes it further — a recent shark scare, a recent moment with its Friend, or a tankmate it's lost can all resurface in a dream. A nightmare is the one dream with real consequences: the fish wakes up scared after 5 seconds, then quietly relocates to sleep beside a Friend if it has one.
 - **Fish Memory Log** — every fish keeps its own diary in its Inspector (up to 10 entries, oldest dropped first) — a favorite treat, waking a friend up, meeting a tankmate for the first time, becoming friends or rivals, surviving a storm, growing into a Juvenile, a tankmate that isn't around anymore. A baby genuinely sleeping — or swimming — beside its own real parent gets its own line for it, its very first time settling at its favorite spot gets a baby-voiced "the {Decoration} is really big" instead of the ordinary line, a wandering baby that drifts over to a real ambient bubble and catches it gets "I chased a bubble today," and two babies that happen to swim close together occasionally spontaneously race (a cosmetic 💨 burst of speed, not an actual destination) and both get "X challenged me to a race." A handful of moments are too important to ever scroll off, and stay pinned as **Lifelong Memories** instead: being born, growing into an Adult, having a child, a first Best Friend, making it home from a Lost Adventure. Long-lived fish also occasionally **reflect** on how long they've been around (one year, and beyond) — pure flavor, no gameplay effect.
-- **Cheat Console** — press `` ` `` for a small typed-command console meant for testing: `spawn_fish(species, name=None, amount=1)`, `set_health`/`set_hunger(fish_name, amount)`, `set_money`/`set_food(amount)`, `buy(name)` (still costs money, like the real Shop), `set_time(phase)`, `spawn(item, amount=1)` (a free special food like "Pizza"), `give_nightmare`/`give_dream(fish_name, ...)`, `find_legendary(species_name=None)`, `grant_trait(fish_name, trait)`, `advance_day(amount=1)`, `start_lost_adventure`/`advance_adventure_day(fish_name, ...)`, `set_happiness`/`set_speed`/`set_personality(fish_name, ...)`, `force_relationship(fish_a, fish_b, score)`, `set_day(amount)`, `toggle_forest(unlocked)`, `spawn_decoration(kind)`, `remove_fish(fish_name)`, `force_random_event(event)`, and `run(code)` (a sandboxed Python snippet, via `RestrictedPython`, for anything a single command call can't express). Type `help` for the full list. Commands are parsed structurally, never `eval()`'d, and every one calls the same real code the Shop/Inspector already use.
+- **Cheat Console** — press `` ` `` for a typed-command console meant for testing. Every line is compiled with RestrictedPython: a single expression (such as `spawn_fish("Goldfish")` or `set_money(500)`) shows its return value, and anything else — an assignment, several statements — runs with `print()` captured. Named commands are ordinary Python functions and call the same code the Shop and Inspector use. Type `help()` for the full list.
 
-## Building a standalone Windows executable
+## Building a standalone executable
 
-The `TermQuarium.spec` (PyInstaller) and `TermQuarium.iss` (Inno Setup) files in this directory package the game as a double-clickable `.exe` and installer. Run both from inside `examples/aquarium/`:
+From the repo root, with the runtime packages above installed, plus PyInstaller. Install `miniaudio` first if the frozen build should include sound (PyInstaller only bundles it when it is importable at build time).
 
 ```bash
-pyinstaller TermQuarium.spec        # -> dist/TermQuarium.exe
-pyinstaller update.spec             # -> dist/update.exe (the updating launcher)
-iscc TermQuarium.iss                # -> Output/TermQuarium-Setup.exe (needs Inno Setup)
+python -m pip install pyinstaller miniaudio
+pyinstaller --noconfirm --onefile --console --name TermQuarium --icon icon.ico --add-data "sounds:sounds" aquarium.py
+pyinstaller --noconfirm --onefile --console --name update --icon icon.ico update.py
 ```
+
+`--add-data "sounds:sounds"` is the form PyInstaller accepts on Linux, macOS, and Windows (the colon is the source/dest separator; a Windows drive letter such as `C:\` is not treated as that separator). It bundles the `sounds/` directory at the top of the frozen app, which is where `termquarium/sound.py` looks when `sys.frozen` is set. `--console` keeps a terminal attached, which the game needs. `--icon icon.ico` is applied on Windows and macOS; on Linux PyInstaller prints that it is ignoring the icon and still writes the binary.
+
+Outputs:
+
+| Platform | Game | Launcher |
+|---|---|---|
+| Windows | `dist/TermQuarium.exe` | `dist/update.exe` |
+| Linux, macOS | `dist/TermQuarium` | `dist/update` |
+
+Run `dist/TermQuarium` (or `dist/TermQuarium.exe`) directly. The frozen launcher looks for a sibling named `TermQuarium.exe` (`termquarium/updater.py`'s `DEFAULT_EXE_NAME`), which is the Windows install layout: shortcuts launch `update.exe`, and that starts `TermQuarium.exe` in the same folder. On Linux and macOS, play from source with `python aquarium.py`, or run the `dist/TermQuarium` binary itself.
+
+`.gitignore` excludes `*.spec` and `*.iss`, so the commands above are the build that works from a clone. The published installer, [TermQuarium-Setup.exe](https://github.com/youssefahmed2017/TermQuarium/releases/latest), is built on Windows with Inno Setup from those two executables. A per-user install (`PrivilegesRequired=lowest`) lets the launcher replace `TermQuarium.exe` without an admin prompt.
 
 ## Auto-updates
 
-The installed shortcuts launch `update.exe`, not `TermQuarium.exe` directly. On
+Installed shortcuts launch `update.exe`, not `TermQuarium.exe` directly. On
 each run it applies any update staged on a previous launch (a fast local swap —
 you can't overwrite a running exe on Windows, which is exactly why the launcher
 is separate), starts the game, and — at most once a day, in a detached
-background process — checks `termquarium.vercel.app/version.json` and downloads
+background process — checks [termquarium.vercel.app/version.json](https://termquarium.vercel.app/version.json) and downloads
 any newer build to stage for next time. Every failure (offline, bad download,
 checksum mismatch) falls through to launching the installed build, so the
-updater can never stop you from playing. `update.py --skip` bypasses the check.
+updater can never stop you from playing. `python update.py --skip` bypasses the check.
 
-The install is per-user (`PrivilegesRequired=lowest`) so staging a new build
-never needs an admin/UAC prompt. All the decision logic lives in
-`termquarium/updater.py` (pure standard library, unit-tested in
-`tests/test_termquarium_updater.py`); `update.py` is just the glue.
+The decision logic lives in `termquarium/updater.py` (standard library only). `update.py` is the glue that resolves paths and starts the game.
 
 **Cutting a release:**
 
-1. Bump `GAME_VERSION` in `termquarium/constants.py` and `MyAppVersion` in
-   `TermQuarium.iss` to the new version.
-2. Build `dist/TermQuarium.exe` and `dist/update.exe` (above), and the
-   installer.
+1. Bump `GAME_VERSION` in `termquarium/constants.py` to the new version. If you keep a local Inno Setup script, set its `MyAppVersion` to the same string.
+2. Build `dist/TermQuarium.exe` and `dist/update.exe` (above), and the installer if you have one.
 3. Upload the new `TermQuarium.exe` to the release URL, compute its SHA-256
    (`sha256sum dist/TermQuarium.exe`), and update `website/version.json`'s
    `version`, `url`, and `sha256`. Deploying the site publishes the manifest;
    installed clients pick it up within a day.
-
-## Tests
-
-The game's pure logic (steering, hunger, economy, relationships, save format) is unit-tested independently of any real terminal:
-
-```bash
-python -m pytest tests/test_aquarium.py tests/test_termquarium_save.py tests/test_termquarium_world.py tests/test_termquarium_cloud.py tests/test_termquarium_cloud_api.py tests/test_termquarium_console.py tests/test_termquarium_updater.py -q
-```
 
 ## License
 [MIT-NC](LICENSE) — Free to use, modify and distribute. Commercial use requires permission.
