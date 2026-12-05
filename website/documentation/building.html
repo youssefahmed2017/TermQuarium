@@ -60,27 +60,34 @@
           </nav>
           <div class="docs-content">
 
-            <p>TermQuarium ships as a PyInstaller-packaged executable wrapped in an Inno Setup installer. Both config files live in <code class="mono">examples/aquarium/</code> inside the Cozy TUI repo — run both commands from there.</p>
+            <p>Clone the <a href="https://github.com/youssefahmed2017/TermQuarium" style="color:var(--accent);text-decoration:none;font-weight:600">TermQuarium</a> repo. <code class="mono">aquarium.py</code> and the <code class="mono">termquarium</code> package are at the repository root. Python 3.10 or newer.</p>
 
             <div class="plate-frame" style="max-width:640px">
               <div class="plate-titlebar"><span class="tab"><span class="led"></span>shell</span></div>
-              <div class="tank" style="min-height:auto">pyinstaller TermQuarium.spec   # -&gt; dist/TermQuarium.exe
-pyinstaller update.spec        # -&gt; dist/update.exe  (the updating launcher)
-iscc TermQuarium.iss           # -&gt; Output/TermQuarium-Setup.exe</div>
+              <div class="tank" style="min-height:auto">python -m venv .venv
+source .venv/bin/activate
+python -m pip install cozy-tui RestrictedPython
+python aquarium.py</div>
             </div>
 
-            <p>The last step needs Inno Setup installed for its <code class="mono">iscc</code> compiler. The resulting <code class="mono">TermQuarium-Setup.exe</code> is exactly what's attached to each GitHub release.</p>
+            <p>On Windows, activate with <code class="mono">.venv\Scripts\activate</code>. <code class="mono">python -m pip install miniaudio</code> adds sound when an audio device is present. <code class="mono">cozy-tui run aquarium.py</code> starts the same game.</p>
+
+            <h2>Packaging an executable</h2>
+            <p>From that same directory, PyInstaller builds a single-file game and the updating launcher. Install <code class="mono">miniaudio</code> before packaging if the frozen build should include sound. <code class="mono">--add-data "sounds:sounds"</code> is the separator PyInstaller accepts on Linux, macOS, and Windows.</p>
+
+            <div class="plate-frame" style="max-width:640px">
+              <div class="plate-titlebar"><span class="tab"><span class="led"></span>shell</span></div>
+              <div class="tank" style="min-height:auto">python -m pip install pyinstaller miniaudio
+pyinstaller --noconfirm --onefile --console --name TermQuarium --icon icon.ico --add-data "sounds:sounds" aquarium.py
+pyinstaller --noconfirm --onefile --console --name update --icon icon.ico update.py</div>
+            </div>
+
+            <p>Windows writes <code class="mono">dist/TermQuarium.exe</code> and <code class="mono">dist/update.exe</code>. Linux and macOS write <code class="mono">dist/TermQuarium</code> and <code class="mono">dist/update</code>. Run the game binary directly. The frozen launcher looks for a sibling named <code class="mono">TermQuarium.exe</code>, which is the Windows install layout: shortcuts open <code class="mono">update.exe</code>, and that starts <code class="mono">TermQuarium.exe</code> beside it.</p>
+            <p><code class="mono">*.spec</code> and <code class="mono">*.iss</code> are gitignored, so a clone builds with the commands above. The <code class="mono">TermQuarium-Setup.exe</code> attached to each GitHub release is an Inno Setup installer built on Windows from those two executables, installed per-user so an update can replace the game without an admin prompt.</p>
 
             <h2>How auto-updates work</h2>
             <p>The installed shortcuts launch <code class="mono">update.exe</code>, not the game directly. On Windows you can't overwrite a running executable, so the game can never replace its own binary — a separate launcher that runs <em>first</em> sidesteps that. Each run it applies any update staged on a previous launch (a fast local file swap), starts the game, and — at most once a day, in a detached background process — checks <code class="mono">termquarium.vercel.app/version.json</code> and downloads any newer build to stage for next time. Every failure path (offline, unreachable manifest, corrupt download, mismatched checksum) falls through to launching the installed build, so the updater can never block startup. The install is per-user, so staging a new build never needs an admin prompt.</p>
-            <p>Cutting a release means bumping the version in <code class="mono">constants.py</code> and <code class="mono">TermQuarium.iss</code>, building the two executables and the installer, then updating <code class="mono">website/version.json</code> with the new version, download URL, and the build's SHA-256. All the update logic lives in <code class="mono">termquarium/updater.py</code> (pure standard library, no extra dependency).</p>
-
-            <h2>Running the tests</h2>
-            <p>The game's pure logic — steering, hunger, economy, relationships, the save format, and the updater — is unit-tested independently of any real terminal:</p>
-            <div class="plate-frame" style="max-width:640px">
-              <div class="plate-titlebar"><span class="tab"><span class="led"></span>shell</span></div>
-              <div class="tank" style="min-height:auto">python -m pytest tests/test_aquarium.py tests/test_termquarium_*.py -q</div>
-            </div>
+            <p>Cutting a release means bumping <code class="mono">GAME_VERSION</code> in <code class="mono">termquarium/constants.py</code> — and <code class="mono">MyAppVersion</code> in a local Inno Setup script, when you have one — then building the two executables and updating <code class="mono">website/version.json</code> with the new version, download URL, and the build's SHA-256. All the update logic lives in <code class="mono">termquarium/updater.py</code> (the standard library only).</p>
 
           </div>
         </div>

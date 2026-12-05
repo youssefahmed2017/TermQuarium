@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Download — TermQuarium</title>
-<meta name="description" content="Download TermQuarium for Windows, or run it from source on any platform cozy_tui supports." />
+<meta name="description" content="Download TermQuarium for Windows, or run it from source with Python 3.10 or newer." />
 <link rel="icon" type="image/x-icon" href="favicon.ico" />
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png" />
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
@@ -71,21 +71,24 @@
         <div class="section-head">
           <span class="eyebrow mono" style="background:none;padding:0;display:inline">Prefer source</span>
           <h2>Run it directly with Python</h2>
-          <p>TermQuarium ships as an example inside <a href="https://github.com/youssefahmed2017/cozy_tui" style="color:var(--accent);text-decoration:none;font-weight:600">cozy_tui</a>'s own repo. It runs anywhere cozy_tui does — Windows, Linux, and macOS terminals alike. No packaged installer for those platforms yet, but nothing stops you from cloning and running it.</p>
+          <p>Clone <a href="https://github.com/youssefahmed2017/TermQuarium" style="color:var(--accent);text-decoration:none;font-weight:600">this repository</a>. It runs in any terminal cozy_tui supports — Windows, Linux, and macOS. Python 3.10 or newer. The Windows installer above is the packaged build; source is how you run it everywhere else.</p>
         </div>
         <div class="plate-frame" style="max-width:640px">
           <div class="plate-titlebar">
             <span class="tab"><span class="led"></span>shell</span>
           </div>
           <div class="tank" style="min-height:auto">
-git clone https://github.com/youssefahmed2017/cozy_tui.git
-cd cozy_tui
-pip install -e .
-python examples/aquarium/aquarium.py
+git clone https://github.com/youssefahmed2017/TermQuarium.git
+cd TermQuarium
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install cozy-tui RestrictedPython
+python aquarium.py
           </div>
         </div>
+        <p style="margin-top:16px">On Windows, activate with <code class="mono">.venv\Scripts\activate</code> instead of <code class="mono">source</code>. <code class="mono">cozy-tui run aquarium.py</code> starts the same file. <code class="mono">python -m pip install miniaudio</code> adds sound when an audio device is present.</p>
         <div style="margin-top:24px">
-          <a class="btn btn-ghost" href="https://github.com/youssefahmed2017/cozy_tui/tree/master/examples/aquarium">View source on GitHub →</a>
+          <a class="btn btn-ghost" href="https://github.com/youssefahmed2017/TermQuarium">View source on GitHub →</a>
         </div>
       </div>
     </section>

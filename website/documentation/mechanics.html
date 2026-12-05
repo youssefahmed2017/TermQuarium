@@ -170,7 +170,7 @@
             <p>Long-lived fish also occasionally get a <strong>Reflection Memory</strong> — a one-shot, pinned line marking how long they've been around (one year, and beyond). Purely flavor, no gameplay effect — just making an old fish feel like it's lived a long life.</p>
 
             <h2>Cheat Console</h2>
-            <p>Press <kbd>&#96;</kbd> to open a small typed-command console, meant for testing rather than normal play. Commands are parsed structurally (never <code class="mono">eval()</code>'d), and each one calls the exact same code the Shop/Inspector already use — there's no separate cheat-only path underneath.</p>
+            <p>Press <kbd>&#96;</kbd> to open a small typed-command console, meant for testing rather than normal play. Every line is compiled with RestrictedPython: a single expression shows its return value, and other statements run with <code class="mono">print()</code> captured. Each named command calls the same code the Shop and Inspector already use. Type <code class="mono">help()</code> for the full list.</p>
             <div class="docs-table-wrap">
               <table>
                 <thead><tr><th>Command</th><th>Effect</th></tr></thead>
@@ -200,7 +200,6 @@
                   <tr><td class="mono">spawn_decoration(kind)</td><td>Adds a decoration to the tank, free of charge</td></tr>
                   <tr><td class="mono">remove_fish(fish_name)</td><td>Removes it from the tank immediately</td></tr>
                   <tr><td class="mono">force_random_event(event)</td><td>legendary/lucky_find/showing_off/storm/stray_fish — fires it immediately instead of waiting on its own daily roll</td></tr>
-                  <tr><td class="mono">run(code)</td><td>A snippet of real Python, sandboxed by RestrictedPython — every command above is callable inside it too</td></tr>
                 </tbody>
               </table>
             </div>

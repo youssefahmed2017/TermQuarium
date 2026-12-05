@@ -180,7 +180,11 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+# This file lives at the repo root, next to the termquarium package. Put that
+# directory on sys.path so `import termquarium` resolves when the file is
+# loaded by path (`python aquarium.py`, `cozy-tui run aquarium.py`), including
+# from another working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cozy_tui import App, Style
 from cozy_tui._width import text_width
@@ -188,16 +192,16 @@ from cozy_tui.events import Key, MouseClick, MouseMove
 from cozy_tui.motion import lerp_color
 from cozy_tui.widgets import Button, Dropdown, Label, ListItem
 
-from examples.aquarium.termquarium import adventure, sound
-from examples.aquarium.termquarium.bubbles import BubbleField, _Bubble, rise_bubble
-from examples.aquarium.termquarium.console import (
+from termquarium import adventure, sound
+from termquarium.bubbles import BubbleField, _Bubble, rise_bubble
+from termquarium.console import (
     CheatConsole,
     build_console_commands,
     run_console_command,
 )
-from examples.aquarium.termquarium.constants import *
-from examples.aquarium.termquarium.dreams import Dream, choose_dream, make_dream
-from examples.aquarium.termquarium.economy import (
+from termquarium.constants import *
+from termquarium.dreams import Dream, choose_dream, make_dream
+from termquarium.economy import (
     adjust_happiness,
     compute_attractiveness,
     compute_visitor_income,
@@ -207,14 +211,14 @@ from examples.aquarium.termquarium.economy import (
     should_grant_welfare,
     should_warn_hungry,
 )
-from examples.aquarium.termquarium.fish import (
+from termquarium.fish import (
     Fish,
     _make_fish,
     describe_fish,
     fish_at,
     occupants_of,
 )
-from examples.aquarium.termquarium.inspectors import (
+from termquarium.inspectors import (
     _build_castle_interior,
     _build_daily_summary,
     _build_decoration_inspector,
@@ -222,7 +226,7 @@ from examples.aquarium.termquarium.inspectors import (
     _build_inspector,
     _build_settings,
 )
-from examples.aquarium.termquarium.relationships import (
+from termquarium.relationships import (
     all_relationship_pairs,
     choose_baby_species_name,
     choose_morning_vignette,
@@ -247,14 +251,14 @@ from examples.aquarium.termquarium.relationships import (
     roll_wake_threshold,
     set_relationship,
 )
-from examples.aquarium.termquarium.cloud import (
+from termquarium.cloud import (
     delete_cloud_save,
     download_save as download_cloud_save,
     generate_cloud_key,
     list_cloud_saves,
     upload_save as upload_cloud_save,
 )
-from examples.aquarium.termquarium.save import (
+from termquarium.save import (
     delete_save,
     duplicate_save,
     list_saves,
@@ -267,8 +271,8 @@ from examples.aquarium.termquarium.save import (
     store_unlocked_achievements,
     write_save,
 )
-from examples.aquarium.termquarium.shop import build_shop as _build_shop
-from examples.aquarium.termquarium.steering import (
+from termquarium.shop import build_shop as _build_shop
+from termquarium.steering import (
     avoid_decorations,
     nearest_index,
     random_velocity,
@@ -276,13 +280,13 @@ from examples.aquarium.termquarium.steering import (
     steer,
     steer_toward_food,
 )
-from examples.aquarium.termquarium.styles import (
+from termquarium.styles import (
     STATS,
     TITLE,
     VIGNETTE_STYLE,
     WATER_LINE,
 )
-from examples.aquarium.termquarium.tank_objects import (
+from termquarium.tank_objects import (
     BubblesNPC,
     Decoration,
     Food,
@@ -290,7 +294,7 @@ from examples.aquarium.termquarium.tank_objects import (
     Wood,
     decoration_at,
 )
-from examples.aquarium.termquarium.ui import (
+from termquarium.ui import (
     build_achievements_menu,
     build_dream_view,
     build_forest_clearing_scene,
@@ -301,9 +305,9 @@ from examples.aquarium.termquarium.ui import (
     build_save_menu,
     build_start_menu,
 )
-from examples.aquarium.termquarium.vignettes import MorningVignette
-from examples.aquarium.termquarium.weather import LightningField
-from examples.aquarium.termquarium.world import (
+from termquarium.vignettes import MorningVignette
+from termquarium.weather import LightningField
+from termquarium.world import (
     compute_time_of_day,
     compute_water_temperature,
     get_day_phase,
